@@ -1,4 +1,4 @@
-<img src="images/DeepPLV.logo.png" alt="DeepPLV logo" width="400">
+<img src="images/DeepPLV.logo.png" alt="DeepPLV logo" width="300">
 
 # Robust Polinton-like Virus (PLV) Identification with DeepPLV
 ![DeepPLV version](https://img.shields.io/badge/Version-1.0.0-0a7f5a?style=flat-square)
