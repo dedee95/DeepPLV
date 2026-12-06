@@ -15,7 +15,7 @@ DeepPLV end-to-end genome.fa.gz -db database
 
 ## Table of Contents
 1. [Installation](#installation)
-   - [Manual Installation](#1-manual-installation)
+   - [Manual Installation](#1manual-installation)
 2. [Quick Usage Guide](#quick-usage-guide)
 3. [Downloading Additional Database](#downloading-additional-database)
 4. [DeepPLV end-to-end](#deepplv-end-to-end)
