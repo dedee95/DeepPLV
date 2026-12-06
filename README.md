@@ -4,7 +4,7 @@
 ![GPL v3 license](https://img.shields.io/badge/License-GPLv3-yellow.svg)
 ![Platform](https://img.shields.io/badge/platform-linux%20%7C%20macOS-orange.svg)
 
-<img src="images/DeepPLV.logo.png" alt="DeepPLV logo" width="400">
+<img src="https://github.com/dedee95/DeepPLV/blob/main/images/DeepPLV.logo.png" alt="DeepPLV logo" width="400">
 
 DeepPLV is a tool to identify Polinton-like virus (PLV) insertion in eukaryotic genome assemblies. DeepPLV integrates Deep Neural Networks and hallmark profile hidden Markov model (HMM) search for robust PLV identification.
 
@@ -152,13 +152,13 @@ Other output files are supportive files for downstream analysis. For example, if
 If the user has already run the `DeepPLV end-to-end` module, it is not necessary to run the other modules. The PLV identification is already completed from this step.
 
 ### DeepPLV plot
-This module creates a PLV ORF architecture and synteny visualization. By default, ORF architecture visualizations are in a PDF file:
+This module creates a PLV ORF architecture and synteny visualization. By default, ORF architecture visualizations are in a PDF file (`rhinot.orf.pdf`)
 
-![PLV ORF architecture](images/rhinot.orf.png)
+![PLV ORF architecture](https://github.com/dedee95/DeepPLV/blob/main/images/rhinot.orf.png)
 
 The ORF architecture visualization contains several important pieces of information as follows:
 
-![ORF structure](images/structure.orf.png)
+![ORF structure](https://github.com/dedee95/DeepPLV/blob/main/images/structure.orf.png)
 
 Based on the retained PLVs, the user can also generate a synteny visualization using this module. First, the user must provide a `.txt` file containing a list of retained PLV names to generate a synteny visualization.
 
@@ -178,7 +178,7 @@ DeepPLV plot DeepPLV_20261206/ -s synteny.txt
 
 If the user did not specify the `-o` output directory, `DeepPLV plot` will write the synteny visualization within the `DeepPLV_20261206/` directory. The resulting synteny plot `<prefix>.synteny.pdf` looks as follows:
 
-![synteny visualization](images/rhinot.synteny.png)
+![synteny visualization](https://github.com/dedee95/DeepPLV/blob/main/images/rhinot.synteny.png)
 
 
 ## PLV Hallmark Genes List
