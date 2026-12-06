@@ -3,7 +3,18 @@ set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd -P)"
 ROOT_DIR="$(cd -- "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd -P)"
-DB_DIR="${ROOT_DIR}/database"
+DEEPPLV_VERSION="${DEEPPLV_VERSION:-1.0.0}"
+if [[ -n "${DEEPPLV_DB:-}" ]]; then
+    DB_DIR="${DEEPPLV_DB}"
+elif [[ -d "${ROOT_DIR}/database" ]]; then
+    DB_DIR="${ROOT_DIR}/database"
+elif [[ "$(uname -s)" == "Darwin" ]]; then
+    DB_DIR="${HOME}/Library/Application Support/DeepPLV/database"
+else
+    DB_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/DeepPLV/database"
+fi
+CORE_ASSET_BASE_URL="${DEEPPLV_ASSET_BASE_URL:-https://raw.githubusercontent.com/dedee95/DeepPLV/v${DEEPPLV_VERSION}/database}"
+CORE_ASSET_BASE_URL="${CORE_ASSET_BASE_URL%/}"
 PFAM_URL="https://ftp.ebi.ac.uk/pub/databases/Pfam/current_release/Pfam-A.hmm.gz"
 PGAP_URL="https://ftp.ncbi.nlm.nih.gov/hmm/20.0/hmm_PGAP.HMM.tgz"
 PGAP_TSV_URL="https://ftp.ncbi.nlm.nih.gov/hmm/20.0/hmm_PGAP.tsv"
@@ -39,7 +50,7 @@ usage() {
     cat <<'EOF_HELP'
 Usage: DeepPLV download [-h|--help]
 
-Download and install Pfam-A and PGAP databases into the repository database/ directory.
+Download and install the DeepPLV model, Pfam-A and PGAP databases.
 EOF_HELP
 }
 
@@ -100,15 +111,15 @@ download_file() {
         log WARNING "curl could not download ${label}"
         rm -f "$destination"
         if ! command -v wget >/dev/null 2>&1; then
-            fail "curl failed to download ${label}, and wget is not available as a fallback"
+            fail "Unable to download ${label}; check network access or install wget as a fallback"
         fi
         log INFO "Retrying ${label} with wget"
     elif ! command -v wget >/dev/null 2>&1; then
-        fail "Neither curl nor wget is available; install one of them and try again"
+        fail "Neither curl nor wget is available"
     fi
 
     wget --tries=4 --timeout=30 --output-document="$destination" "$url" || \
-        fail "Unable to download ${label} using wget"
+        fail "Unable to download ${label} from ${url}"
     [[ -s "$destination" ]] || fail "Downloaded file is empty: ${label}"
     log INFO "Download complete | ${label}"
 }
@@ -127,6 +138,36 @@ replace_file() {
         [[ ! -e "$backup" ]] || mv "$backup" "$destination"
         fail "Unable to install $(basename "$destination")"
     fi
+}
+
+install_core_file() {
+    local filename="$1"
+    local kind="${2:-file}"
+    local destination="${DB_DIR}/${filename}"
+    local staged="${WORK_DIR}/${filename}"
+
+    if [[ -s "$destination" ]]; then
+        if [[ "$kind" != "hmm" ]] || valid_hmm "$destination"; then
+            log INFO "Core database already installed | ${filename}"
+            return 0
+        fi
+        log WARNING "Existing core HMM failed validation; downloading a replacement | ${filename}"
+    fi
+
+    download_file "${CORE_ASSET_BASE_URL}/${filename}" "$staged" "$filename"
+    if [[ "$kind" == "hmm" ]]; then
+        valid_hmm "$staged" || fail "Downloaded HMM failed validation: ${filename}"
+    fi
+    replace_file "$staged" "$destination"
+    log INFO "Core database installed | ${destination}"
+}
+
+install_core_assets() {
+    log INFO "Installing DeepPLV model and hallmark profiles | version=${DEEPPLV_VERSION}"
+    install_core_file "deepplv.pt"
+    install_core_file "svm_embedding_mean_max.joblib"
+    install_core_file "PLV_hallmarks.hmm" "hmm"
+    install_core_file "MCP_nonPLV.hmm" "hmm"
 }
 
 install_pgap_pair() {
@@ -267,7 +308,7 @@ check_core_database() {
 
     if (( ${#missing[@]} > 0 )); then
         log ERROR "Required DeepPLV database files are missing or empty: ${missing[*]}"
-        log ERROR "Place the model weights and hallmark HMM files in ${DB_DIR}"
+        log ERROR "Check network access or manually place the files in ${DB_DIR}"
         return 1
     fi
 
@@ -285,6 +326,7 @@ check_final_setup() {
 
     profile_count="$(find "${DB_DIR}/hmm_PGAP" -type f -iname '*.hmm' | wc -l | awk '{print $1}')"
     log INFO "Database setup is ready"
+    log INFO "Database directory | ${DB_DIR}"
     log INFO "Pfam | ${DB_DIR}/Pfam-A.hmm"
     log INFO "PGAP | ${profile_count} HMM profiles | ${DB_DIR}/hmm_PGAP"
     log INFO "PGAP metadata | ${DB_DIR}/hmm_PGAP.tsv"
@@ -304,7 +346,8 @@ main() {
         return 2
     fi
 
-    [[ -d "$DB_DIR" ]] || fail "Repository database directory not found: ${DB_DIR}"
+    [[ -n "$DB_DIR" ]] || fail "Database directory could not be resolved"
+    mkdir -p "$DB_DIR"
     [[ -w "$DB_DIR" ]] || fail "Database directory is not writable: ${DB_DIR}"
     command -v tar >/dev/null 2>&1 || fail "tar is required"
     command -v gzip >/dev/null 2>&1 || fail "gzip is required"
@@ -316,19 +359,22 @@ main() {
     command -v mv >/dev/null 2>&1 || fail "mv is required"
     command -v rm >/dev/null 2>&1 || fail "rm is required"
     command -v mkdir >/dev/null 2>&1 || fail "mkdir is required"
+    command -v dirname >/dev/null 2>&1 || fail "dirname is required"
 
     if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
         fail "Neither curl nor wget is available; install one of them and try again"
     fi
 
     WORK_DIR="$(mktemp -d "${DB_DIR}/.deepplv_download.XXXXXX")"
-    log INFO "DeepPLV database setup started"
-    log INFO "Repository | ${ROOT_DIR}"
+    log INFO "DeepPLV database setup started | version=${DEEPPLV_VERSION}"
     log INFO "Database directory | ${DB_DIR}"
+    log INFO "Core asset source | ${CORE_ASSET_BASE_URL}"
 
+    install_core_assets
+    check_core_database
     install_pfam
     install_pgap
-    check_final_setup || exit 1
+    check_final_setup
     log INFO "DeepPLV database setup completed successfully"
 }
 
