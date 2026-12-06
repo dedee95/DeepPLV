@@ -82,6 +82,16 @@ If some dependencies are still missing, the user may see this message instead:
 ```
 
 ### Downloading Additional Database
+The primary database for DeepPLV includes the hallmark HMM profile and DeepPLV model weights. Once this database is available in the same directory, you are ready. Other databases are optional.
+
+```
+database/
+ ├── PLV_hallmarks.hmm
+ ├── MCP_nonPLV.hmm
+ ├── deepplv.pt
+ └── svm_embedding_mean_max.joblib
+```
+
 Additional databases (Pfam and NCBI PGAP) should be downloaded for PLV’s ORF annotation. This step is optional; the user can skip it if there is not enough space available. To download the database, the user can type:
 
 ```
@@ -206,7 +216,7 @@ If the user did not specify the `-o` output directory, `DeepPLV plot` will write
 
 
 ## PLV Hallmark Genes List
-DeepPLV uses 15 common hallmark genes that are found in PLV. Among the 15 hallmark genes, only 3 are considered core PLV hallmarks: MCP, mCP, and ATPase. The other hallmarks act as additional supportive hallmarks. All hallmarks are collected from the PLV metagenome-assembled genome (MAG) from [Bellas & Sommaruga 2026](https://www.biorxiv.org/content/biorxiv/early/2026/06/19/2026.06.19.733378.full.pdf)
+DeepPLV uses 15 common hallmark genes found in PLV but not specific to PLV. Among the 15 hallmark genes, only 3 are considered core PLV hallmarks: MCP, mCP, and ATPase. The other hallmarks act as additional supportive hallmarks. All hallmarks are collected from the PLV metagenome-assembled genome (MAG) from [Bellas & Sommaruga 2026](https://www.biorxiv.org/content/biorxiv/early/2026/06/19/2026.06.19.733378.full.pdf)
 
 | Hallmark | Full name |
 | :--- | :--- |
@@ -217,7 +227,7 @@ DeepPLV uses 15 common hallmark genes that are found in PLV. Among the 15 hallma
 | `MTase` | Methyltransferase |
 | `pPolB` | Protein-primed family B DNA polymerase |
 | `RVE` | Retroviral-like integrase |
-| `Tet` | Tet-like diocygenase |
+| `Tet` | Tet-like dioxygenase |
 | `Tlr6FP` | Tetrahymena long repeat 1 (Tlr1) protein 6F |
 | `YR` | Tyrosine recombinase |
 | `Lipase` | Lipase |
