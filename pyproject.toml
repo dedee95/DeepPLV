@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deepplv"
-version = "1.0.0"
+version = "1.0.1"
 description = "A hybrid deep learning and hallmark-guided PLV identification tool for eukaryotic genomes"
 readme = "README.md"
 license-files = ["LICENSE"]
