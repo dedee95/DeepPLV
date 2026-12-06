@@ -32,10 +32,10 @@ Mandatory:
   genome              Specify eukaryotic genome in FASTA file (.gz is accepted)
 
 Optionals:
-  -p, --prefix PREFIX      Output and PLV identifier prefix [default: DeepPLV]
-  -o, --outdir DIR         Result directory [default: ./DeepPLV_YYYYMMDD]
+  -p, --prefix PREFIX      Output and PLV identifier prefix     [default: DeepPLV]
+  -o, --outdir DIR         Result directory                     [default: ./DeepPLV_YYYYMMDD]
   -g, --gff FILE           Host GFF/GFF3/GTF annotation
-  -t, --threads INT        Identification CPU/HMMER threads [default: 4]
+  -t, --threads INT        Identification CPU/HMMER threads     [default: 4]
   -h, --help               Show this help message and exit
 EOF_HELP
 }
