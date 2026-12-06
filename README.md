@@ -14,12 +14,19 @@ DeepPLV end-to-end genome.fa.gz -db database
 ```
 
 ## Table of Contents
-
+1. [Installation](#installation)
+   - [Manual Installation](#1-manual-installation)
+2. [Quick Usage Guide](#quick-usage-guide)
+3. [Downloading Additional Database](#downloading-additional-database)
+4. [DeepPLV end-to-end](#deepplv-end-to-end)
+5. [DeepPLV plot](#deepplv-plot)
+6. [PLV Hallmark Genes List](#plv-hallmark-genes-list)
+7. [Citing DeepPLV](#citing-deepplv)
 
 ## Installation
 DeepPLV has been tested and works well on Linux (Ubuntu and CentOS) and macOS (Apple Silicon).
 
-### 1. Manual Installation
+### 1.Manual Installation
 To install DeepPLV, clone this repository or download a specific released package.
 ```
 git clone https://github.com/dedee95/DeepPLV.git
