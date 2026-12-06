@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=77.0", "wheel>=0.44.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "deepplv"
+version = "1.0.0"
+description = "A hybrid deep learning and hallmark-guided PLV identification tool for eukaryotic genomes"
+readme = "README.md"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "Dede Kurniawan" }]
+keywords = ["bioinformatics", "PLV", "Polinton-like virus", "genomics", "virus identification"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
+dependencies = [
+    "numpy>=1.24.1",
+    "torch>=2.2.0",
+    "pyfastx>=2.1.0",
+    "pyhmmer>=0.11.4",
+    "pyrodigal>=3.6.3",
+    "matplotlib>=3.8.0",
+    "joblib>=1.4.0",
+    "scikit-learn>=1.4.2",
+    "scipy>=1.10.0",
+    "platformdirs>=4.2.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/dedee95/DeepPLV"
+Repository = "https://github.com/dedee95/DeepPLV"
+Issues = "https://github.com/dedee95/DeepPLV/issues"
+
+[project.scripts]
+DeepPLV = "DeepPLV_cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+py-modules = ["DeepPLV", "DeepPLV_plot", "DeepPLV_classify", "DeepPLV_cli"]
+script-files = ["src/DeepPLV_download.sh"]
