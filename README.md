@@ -1,6 +1,6 @@
 # Robust Polinton-like Virus (PLV) Identification with DeepPLV
 ![DeepPLV version](https://img.shields.io/badge/Version-1.0.0-0a7f5a?style=flat-square)
-![Python Version](https://img.shields.io/badge/Python-3.10-3776AB?style=flat-square&logo=python&logoColor=white)
+![Python Version](https://img.shields.io/badge/Python-3.11-3776AB?style=flat-square&logo=python&logoColor=white)
 ![GPL v3 license](https://img.shields.io/badge/License-GPLv3-yellow.svg)
 ![Platform](https://img.shields.io/badge/platform-linux%20%7C%20macOS-orange.svg)
 
@@ -24,16 +24,19 @@ To install DeepPLV, clone this repository or download a specific released packag
 ```
 git clone https://github.com/dedee95/DeepPLV.git
 cd DeepPLV
+export PATH="$PWD:$PATH"
 ```
+Then, create a virtual environment using conda and install all depedencies.
 
-Install these depedencies before using DeepPLV:
-- pyfastx
-- pyhmmer
-- pyrodigal
-- pytorch
-- BLAST+
+```
+# create and activate virtual environment
+conda create -n DeepPLV python=3.11
+conda activate DeepPLV
 
-
+# install all depedencies
+conda install -c bioconda blast
+python -m pip install torch numpy pyfastx pyrodigal pyhmmer matplotlib scikit-learn joblib platformdirs
+```
 
 ## Quick Usage Guide
 Currently, DeepPLV contains 5 independent modules. To check whether all dependencies are successfully installed, the user can type `DeepPLV -h`. If it shows the help message, all dependencies were successfully installed, and DeepPLV is ready to use.
