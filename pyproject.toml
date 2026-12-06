@@ -17,7 +17,7 @@ classifiers = [
     "Operating System :: Linux",
     "Operating System :: MacOS",
     "Programming Language :: Python :: 3.10",
-    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Topic :: Scientific/Engineering :: BioInformatics",
 ]
 dependencies = [
     "numpy>=1.24.1",
