@@ -98,16 +98,16 @@ By default, this module will generate the following file if there is a PLV inser
 
 ```
 DeepPLV_20261206/
-├── classification/         | PLV lineages classification details
-├── marker/                 | Extracted protein sequence from hallmark genes
-├── rhinot.func.tsv         | Functional annotation file
-├── rhinot.orf.pdf          | PLV ORF architecture visualization
-├── rhinot.plv.cds          | CDS sequence of each retained PLV
-├── rhinot.plv.fna          | Nucleotide sequence of each retained PLV
-├── rhinot.plv.gff3         | Annotation file of each retained PLV
-├── rhinot.plv.pep          | Protein sequence of each retained PLV
-├── rhinot.summary.tsv      | Summary information of each retained PLV
-└── run.log                 | Detailed running log information
+ ├── classification/        | PLV lineages classification details
+ ├── marker/                | Extracted protein sequence from hallmark genes
+ ├── rhinot.func.tsv        | Functional annotation file
+ ├── rhinot.orf.pdf         | PLV ORF architecture visualization
+ ├── rhinot.plv.cds         | CDS sequence of each retained PLV
+ ├── rhinot.plv.fna         | Nucleotide sequence of each retained PLV
+ ├── rhinot.plv.gff3        | Annotation file of each retained PLV
+ ├── rhinot.plv.pep         | Protein sequence of each retained PLV
+ ├── rhinot.summary.tsv     | Summary information of each retained PLV
+ └── run.log                | Detailed running log information
 ```
 
 The most important file to take a look at first is `<prefix>.summary.tsv`. Users must read this file first to see how many PLVs are retained and what their characteristics are. Example output from `<prefix>.summary.tsv` file:
