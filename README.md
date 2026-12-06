@@ -8,10 +8,15 @@
 
 DeepPLV is a tool to identify Polinton-like virus (PLV) insertion in eukaryotic genome assemblies. DeepPLV integrates Deep Neural Networks and hallmark profile hidden Markov model (HMM) search for robust PLV identification.
 
-## Table of Contents
-   
+**Getting started with DeepPLV**
+```
+DeepPLV end-to-end genome.fa.gz -db database
+```
 
-## Getting Started
+## Table of Contents
+
+
+## Installation
 DeepPLV has been tested and works well on Linux (Ubuntu and CentOS) and macOS (Apple Silicon).
 
 To install DeepPLV, clone this repository or download a specific released package.
@@ -118,27 +123,29 @@ N-K1855-C462    rhinotPLV_005   PGVV      173786   197908   24123        29.27  
 ```
 
 The summary file contains the following columns:
+| Column | Description |
+| :--- | :--- |
+| `contig_id` | Contig or scaffold ID where the PLV region was identified. |
+| `plv_name` | Unique identifier assigned to each identified PLV using the format `<prefix>PLV_number`. |
+| `lineage` | Predicted evolutionary lineage of the identified PLV based on the DeepPLV lineage classification model. Supported lineage groups include GKS3-Chi, Near-PGVV, PGVV, SP, and Trimcaps. |
+| `start` | 1-indexed starting coordinate of the identified PLV region within its corresponding contig. |
+| `end` | 1-indexed ending coordinate of the identified PLV region within its corresponding contig. |
+| `plv_length` | Total nucleotide length of the identified PLV region, expressed in base pairs (bp). |
+| `gc` | GC content of the identified PLV nucleotide sequence, expressed as a percentage (%). |
+| `total_cds` | Total number of predicted coding sequences (CDSs) identified within the PLV region. |
+| `n_hallmark` | Number of PLV hallmark protein families identified within the predicted ORFs of the PLV region. |
+| `hallmarks` | Comma-separated list of PLV hallmark protein families detected within the identified region. |
+| `plv_score` | Biological evidence score assigned to the identified PLV, ranging from 0 to 100. |
+| `confidence` | Categorical confidence level derived from the biological evidence score (`plv_score`): HIGH (≥90), MEDIUM (80–89), and LOW (≤79). |
+| `has_tir` | Indicates whether terminal inverted repeats (TIRs) were detected at the boundaries of the identified PLV region. |
+| `boundary` | Boundary type of the retained PLVs. |
+| `tir_len` | Length of the identified terminal inverted repeat (TIR), expressed in base pairs (bp). |
+| `tir_identity` | Percentage of nucleotide sequence identity between the two identified terminal inverted repeats. |
+| `tsd_len` | Length of the target site duplication (TSD) identified at the left and right boundaries of the PLV insertion. |
+| `tsd_left` | Nucleotide sequence of the detected target site duplication at the left boundary of the identified PLV region. |
+| `tsd_right` | Nucleotide sequence of the corresponding target site duplication at the right boundary of the identified PLV region. |
+| `tsd_conservation` | Describes the sequence conservation between the left and right target site duplications. |
 
-* `contig_id`: Contig or scaffold ID where the PLV region was identified.
-* `contig_id`: Unique identifier assigned to each identified PLV using this format `<prefix>PLV_number`.
-* `lineage`: Predicted evolutionary lineage of the identified PLV based on the DeepPLV lineage classification model. Supported lineage groups include: GKS3-Chi, Near-PGVV, PGVV, SP, and Trimcaps.
-* `start`: 1-indexed starting coordinate of the identified PLV region within its corresponding contig.
-* `end`: 1-indexed ending coordinate of the identified PLV region within its corresponding contig.
-* `plv_length`: Total nucleotide length of the identified PLV region, expressed in base pairs (bp).
-* `gc`: GC content of the identified PLV nucleotide sequence, expressed as a percentage (%)
-* `total_cds`: Total number of predicted coding sequences (CDSs) identified within the PLV region.
-* `n_hallmark`: Number of PLV hallmark protein families identified within the predicted ORFs of the PLV region
-* `hallmarks`: Comma-separated list of PLV hallmark protein families detected within the identified region.
-* `plv_score`: Biological evidence score assigned to the identified PLV, ranging from 0 to 100.
-* `confidence`: Categorical confidence level derived from the biological evidence score (plv_score). High ≥ 90, Medium 80–89, and Low ≤ 79.
-* `has_tir`: Indicates whether terminal inverted repeats (TIRs) were detected at the boundaries of the identified PLV region.
-* boundary: Boundary type of the retained PLVs.
-* `tir_len`: Length of the identified terminal inverted repeat (TIR), expressed in base pairs (bp).
-* `tir_identity`: Percentage of nucleotide sequence identity between the two identified terminal inverted repeats.
-* `tsd_len`: Length of the target site duplication (TSD) identified at the left and right boundaries of the PLV insertion.
-* `tsd_left`: Nucleotide sequence of the detected target site duplication at the left boundary of the identified PLV region.
-* `tsd_right`: Nucleotide sequence of the corresponding target site duplication at the right boundary of the identified PLV region.
-* `tsd_conservation`: Describes the sequence conservation between the left and right target site duplications.
 
 Other output files are supportive files for downstream analysis. For example, if the user wants to build a phylogenetic tree, the user can use specific hallmark genes from the `marker/` directory.
 
