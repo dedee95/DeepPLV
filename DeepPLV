@@ -358,11 +358,8 @@ case "$1" in
         ;;
     download)
         shift
-        if [[ -f "${SRC_DIR}/DeepPLV_download.py" ]]; then
-            exec "$PYTHON_BIN" "${SRC_DIR}/DeepPLV_download.py" "$@"
-        fi
-        error "The download module has not been implemented yet."
-        exit 1
+        require_script "${SRC_DIR}/DeepPLV_download.sh"
+        exec "${BASH:-bash}" "${SRC_DIR}/DeepPLV_download.sh" "$@"
         ;;
     *)
         error "Unknown module or option: $1"
