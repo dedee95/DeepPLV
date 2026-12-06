@@ -4,7 +4,7 @@
 ![GPL v3 license](https://img.shields.io/badge/License-GPLv3-yellow.svg)
 ![Platform](https://img.shields.io/badge/platform-linux%20%7C%20macOS-orange.svg)
 
-<img src="images/DeepPLV.logo.png" alt="DeepPLV logo" width="350">
+<img src="images/DeepPLV.logo.png" alt="DeepPLV logo" width="400">
 
 DeepPLV is a tool to identify Polinton-like virus (PLV) insertion in eukaryotic genome assemblies. DeepPLV integrates Deep Neural Networks and hallmark profile hidden Markov model (HMM) search for robust PLV identification.
 

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""DeepPLV v3.0: PLV identification in eukaryotic genome assemblies.
-"""
+"""DeepPLV v1.0.0: PLV identification in eukaryotic genome assemblies."""
 from __future__ import annotations
 import argparse
 import csv
@@ -15,32 +14,32 @@ import tempfile
 import time
 from bisect import bisect_left
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import unquote
-
 import numpy as np
 import torch
 from torch import nn
 from torch.nn import functional as F
 
 DEFAULTS = dict(
-    gpu="auto",                 # "auto", "cpu", or CUDA device index
-    window=8192, stride=4096,
-    refine_window=4096, refine_stride=1024,
+    gpu="auto", # "auto", "cpu", or CUDA device index
+    window=8192, step=4096,
+    refine_window=4096, refine_step=1024,
     refine_flank=12288, batch_size=16, rc_average=True,
-    min_score=0.90,             # coarse/fine seed threshold
-    extend_score=0.50,          # candidate growth and bridge threshold
+    min_score=0.90,  
+    extend_score=0.50,
     annotation=True, tir_tsd=True,
     max_n_fraction=0.05,
     min_plv_length=3000, max_plv_length=50000,
     coarse_merge_gap=0, refined_merge_gap=0,
-    adaptive_stride=128, adaptive_flank=2048, adaptive_edge=True,
+    adaptive_step=128, adaptive_flank=2048, adaptive_edge=True,
     valley_score=0.30, valley_min_windows=3,
     max_tir_flank=25000, min_tir_coverage=0.60,
-    tir_edge_tolerance=2500,    # expected uncertainty of window-derived edges
+    tir_max_hallmark_extension=10000,
     tir_min_insert=6000, tir_max_insert=50000,
     tir_min_len=100, tir_max_len=2000, tir_min_id=65.0,
     tir_min_entropy=2.0, tir_max_kmer_frac=0.70,
@@ -48,11 +47,10 @@ DEFAULTS = dict(
     tsd_min=4, tsd_max=20, tsd_max_slide=2,
     hmm_evalue=1e-5,
     pgap_enabled=True,
-    pgap_unannotated_only=True,  # scan only ORFs lacking informative Pfam/hallmark hits
+    pgap_unannotated_only=True,   
     host_gene_max_overlap_bp=0,
     max_coarse_island=100000,
-    progress_every_contigs=50,
-    orf_flank=10000,              # extra sequence for complete ORF detection at scan edges
+    orf_flank=10000,
     orf_max_extension=10000,
     candidate_tir_only_min_id=85.0,
     candidate_tir_only_min_len=150,
@@ -60,12 +58,41 @@ DEFAULTS = dict(
     candidate_tir_only_min_model=0.95,
     candidate_tir_only_min_distinct_windows=2,
 )
+
+
 STRIDE = 128
 LOG = logging.getLogger("DeepPLV")
-_LOG = LOG     # Unified logging for embedded findPLV-derived utilities
+_LOG = LOG
 MCP_LABEL = "MCP"
-CORE_CAPSID = frozenset(("MCP","mCP"))
-PLV_HALLMARK_ORDER = ["MCP","mCP","ATPase","endonuc","MTase","pPolB","RVE","Tet","Tlr6FP","YR"]
+CORE_CAPSID = frozenset(("MCP", "mCP"))
+PLV_HALLMARK_ORDER = ["MCP", "mCP", "ATPase", "endonuc", "MTase", "pPolB", "RVE", "Tet", "Tlr6FP", "YR", "Lipase", "Laminin_G_3", "Peptidase_S74", "SF3_Helicase", "VLTF3"]
+VERSION = "1.0.0"
+
+
+HELP_TEXT = """\
+DeepPLV.py v1.0.0 - Identify PLV in eukaryotic genome assembly.
+
+Usage: DeepPLV.py -db <database path> <genome.fa> [OPTIONS]
+
+Mandatory:
+  -db, --db           Database directory that contain HMM profile and DeepPLV weights
+  genome              Specify eukaryotic genome in FASTA file (.gz is accepted)
+
+Optionals:
+  -p, --prefix        Prefix for output files and PLV identifiers        [default: DeepPLV]
+  -o, --outdir        Specify output directory name                      [default: ./DeepPLV_<YYYYMMDD>]
+  -t, --threads       Specify CPU threads for this task                  [default: 4]
+  -g, --gff           Host eukaryotic GFF/GFF3/GTF gene annotation file  [default: none]
+  --version           Show the DeepPLV version and exit
+  -h, --help          Show this help message and exit
+"""
+USAGE_TEXT = "Usage: DeepPLV.py -db <database path> [-p <prefix>] <genome.fa> [OPTIONS]\n"
+
+
+def format_plv_id(prefix: str, index: int, candidate: bool = False) -> str:
+    base = prefix if prefix.lower().endswith("plv") else f"{prefix}PLV"
+    return f"{base}cand_{index:03d}" if candidate else f"{base}_{index:03d}"
+
 _BLASTN_OUTFMT = "6 qstart qend sstart send length nident pident gaps evalue bitscore"
 _GFF_GENE_FEATURES = {"gene","pseudogene","protein_coding_gene","transposable_element_gene"}
 _GFF_TRANSCRIPT_FEATURES = {"mrna","transcript","primary_transcript","pseudogenic_transcript",
@@ -78,7 +105,6 @@ for _b, _i in (("A",0),("C",1),("G",2),("T",3)):
     BASES[ord(_b)] = _i
 RC_IDS = np.array([3,2,1,0,4,5,6], dtype=np.uint8)
 
-# Embedded original training architecture (parameter names preserved for best.pt)
 class PositionLayerNorm(nn.Module):
     """Normalize channels separately per position; do not normalize across padding."""
 
@@ -89,12 +115,10 @@ class PositionLayerNorm(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.norm(x.transpose(1, 2)).transpose(1, 2)
 
-
 def position_mask(lengths: torch.Tensor, width: int, stride: int) -> torch.Tensor:
     """True for padded positions. Convolutions use ceil(length/stride)."""
     valid_lengths = torch.div(lengths + stride - 1, stride, rounding_mode="floor")
     return torch.arange(width, device=lengths.device)[None, :] >= valid_lengths[:, None]
-
 
 class ResidualConv(nn.Module):
     def __init__(self, cin: int, cout: int, stride: int, dropout: float):
@@ -112,7 +136,6 @@ class ResidualConv(nn.Module):
         z = self.norm2(self.conv2(z))
         result = F.gelu(z + self.skip(x))
         return result.masked_fill(mask[:, None, :], 0)
-
 
 class CNNStem(nn.Module):
     """One-hot A,C,G,T,N,MASK/PAD input -> [B, T/128, hidden_dim]."""
@@ -149,7 +172,6 @@ class CNNStem(nn.Module):
         mask = position_mask(lengths, tokens.shape[1], STRIDE)
         return tokens, mask
 
-
 class SequenceHead(nn.Module):
     def __init__(self, hidden_dim: int, num_classes: int, dropout: float):
         super().__init__()
@@ -161,7 +183,6 @@ class SequenceHead(nn.Module):
         mean = tokens.masked_fill(padding.unsqueeze(-1), 0).sum(1) / valid.sum(1).clamp(min=1)
         maximum = tokens.masked_fill(padding.unsqueeze(-1), torch.finfo(tokens.dtype).min).max(1).values
         return self.classifier(torch.cat((mean, maximum), dim=-1))
-
 
 class PLVModel(nn.Module):
     """Common model interface: forward(ids, lengths) -> logits."""
@@ -185,7 +206,6 @@ class PLVModel(nn.Module):
         tokens = tokens.masked_fill(mask.unsqueeze(-1), 0)
         return self.head(tokens, mask)
 
-
 class BiLSTMContext(nn.Module):
     def __init__(self, dim: int, layers: int, dropout: float):
         super().__init__()
@@ -202,16 +222,12 @@ class BiLSTMContext(nn.Module):
         output, _ = nn.utils.rnn.pad_packed_sequence(result, batch_first=True, total_length=x.shape[1])
         return self.norm(output + x).masked_fill(mask.unsqueeze(-1), 0)
 
-
 def build(cfg: dict, num_classes: int, strategy: str):
     ctx = BiLSTMContext(cfg["hidden_dim"], cfg["layers"], cfg["dropout"])
     return PLVModel(cfg, ctx, num_classes, strategy)
 
-
-# Embedded biological utilities (adapted from tested findPLV writers)
 def _natural_key(s: str):
     return [int(t) if t.isdigit() else t.lower() for t in _NATKEY_RE.split(str(s))]
-
 
 def _hallmark_sort_key(name: str):
     name = str(name)
@@ -219,7 +235,6 @@ def _hallmark_sort_key(name: str):
         return (0, PLV_HALLMARK_ORDER.index(name))
     except ValueError:
         return (1, _natural_key(name))
-
 
 def _fetch_seq(fa: pyfastx.Fasta, genome_path: str | Path, contig: str, start: int, end: int) -> str:
     start = max(1, int(start))
@@ -247,7 +262,6 @@ def _fetch_seq(fa: pyfastx.Fasta, genome_path: str | Path, contig: str, start: i
             raise
         return bytes(seq[start - 1:end]).decode("ascii", "replace").upper()
 
-
 def gc_of_seq(seq: str) -> float:
     if not seq:
         return float("nan")
@@ -256,10 +270,8 @@ def gc_of_seq(seq: str) -> float:
     at = seq.count("A") + seq.count("T")
     return 100.0 * gc / (gc + at) if (gc + at) else float("nan")
 
-
 def _revcomp(seq: str) -> str:
     return seq.translate(str.maketrans("ACGTacgtNn", "TGCAtgcaNn"))[::-1]
-
 
 @dataclass
 class Orf:
@@ -270,15 +282,11 @@ class Orf:
     strand: int
     protein: str
     partial: bool
-
-    # MCP and mCP evidence and all other PLV hallmark hits.
     hallmark_hits: Dict[str, Tuple[float, float]] = field(default_factory=dict)
-
     family: Optional[str] = None
     family_bitscore: float = 0.0
     family_evalue: float = float("inf")
     family_source: Optional[str] = None
-
     plv_mcp_bitscore: float = 0.0
     plv_mcp_evalue: float = float("inf")
     nonplv_mcp_bitscore: float = 0.0
@@ -288,13 +296,11 @@ class Orf:
     best_pfam_name: Optional[str] = None
     best_pfam_bitscore: float = 0.0
     best_pfam_evalue: float = float("inf")
-    pfam_hits: List[Tuple[str, str, float, float]] = field(default_factory=list)
     best_pgap_acc: Optional[str] = None
     best_pgap_name: Optional[str] = None
     best_pgap_label: Optional[str] = None
     best_pgap_bitscore: float = 0.0
     best_pgap_evalue: float = float("inf")
-
 
 @dataclass
 class TirPair:
@@ -311,7 +317,6 @@ class TirPair:
     gaps: int
     tir_evalue: float = float("nan")
 
-
 @dataclass
 class Tsd:
     sequence_left: str
@@ -321,7 +326,6 @@ class Tsd:
     identity: float
     left_shift: int
     right_shift: int
-
 
 @dataclass
 class Plv:
@@ -345,7 +349,6 @@ class Plv:
     def has_tir(self) -> bool:
         return self.tir is not None
 
-
 def _merge_intervals(intervals: Sequence[Tuple[int, int]]) -> List[Tuple[int, int]]:
     if not intervals:
         return []
@@ -357,7 +360,6 @@ def _merge_intervals(intervals: Sequence[Tuple[int, int]]) -> List[Tuple[int, in
         else:
             merged.append((s, e))
     return merged
-
 
 def _parse_annotation_attributes(attr_text: str) -> Dict[str, str]:
     attrs: Dict[str, str] = {}
@@ -381,7 +383,6 @@ def _parse_annotation_attributes(attr_text: str) -> Dict[str, str]:
             attrs[key] = value
     return attrs
 
-
 def _first_attr(attrs: Dict[str, str], keys: Sequence[str]) -> Optional[str]:
     for key in keys:
         value = attrs.get(key)
@@ -389,12 +390,10 @@ def _first_attr(attrs: Dict[str, str], keys: Sequence[str]) -> Optional[str]:
             return value
     return None
 
-
 def _split_attr_ids(value: Optional[str]) -> List[str]:
     if not value:
         return []
     return [part.strip() for part in value.split(",") if part.strip()]
-
 
 def _extend_span(spans: Dict[Tuple[str, str], List[int]], key: Tuple[str, str], start: int, end: int) -> None:
     span = spans.get(key)
@@ -403,7 +402,6 @@ def _extend_span(spans: Dict[Tuple[str, str], List[int]], key: Tuple[str, str], 
     else:
         span[0] = min(span[0], start)
         span[1] = max(span[1], end)
-
 
 def parse_host_gene_intervals(gff_path: Path) -> Dict[str, List[Tuple[int, int]]]:
     explicit_gene_intervals: Dict[str, List[Tuple[int, int]]] = defaultdict(list)
@@ -523,7 +521,6 @@ def parse_host_gene_intervals(gff_path: Path) -> Dict[str, List[Tuple[int, int]]
         _LOG.info('Host annotation contains no usable gene or transcript intervals')
     return merged
 
-
 def _host_overlap_bp(
     contig_intervals: Sequence[Tuple[int, int]],
     start: int,
@@ -550,7 +547,6 @@ def _host_overlap_bp(
         i += 1
     return overlap
 
-
 def _digital_sequences(orfs: Iterable[Orf], alphabet: pyhmmer.easel.Alphabet) -> List[pyhmmer.easel.DigitalSequence]:
     seqs = []
     skipped = 0
@@ -564,7 +560,6 @@ def _digital_sequences(orfs: Iterable[Orf], alphabet: pyhmmer.easel.Alphabet) ->
     if skipped:
         _LOG.info('HMM input preparation | skipped_orfs=%d', skipped)
     return seqs
-
 
 def _query_meta(top_hits) -> Tuple[str, Optional[str]]:
     try:
@@ -581,7 +576,6 @@ def _query_meta(top_hits) -> Tuple[str, Optional[str]]:
         acc = None
     return name, acc
 
-
 def _hmm_profile_names(hmm_path: Path) -> List[str]:
     with pyhmmer.plan7.HMMFile(str(hmm_path)) as hf:
         hmms = list(hf)
@@ -593,15 +587,13 @@ def _hmm_profile_names(hmm_path: Path) -> List[str]:
         names.append(name.decode() if isinstance(name, bytes) else str(name))
     return names
 
-
 def scan_hallmarks(
     orfs_by_id: Dict[str, Orf],
     hmm_path: Path,
     evalue: float,
     threads: int,
 ) -> Tuple[int, int]:
-    """Scan all ORFs against the comprehensive PLV hallmark HMM collection.
-    """
+    """Scan predicted ORFs against PLV hallmark profiles."""
     profile_names = _hmm_profile_names(hmm_path)
     if MCP_LABEL not in profile_names:
         raise RuntimeError(
@@ -632,7 +624,7 @@ def scan_hallmarks(
             n_hits += 1
             n_orfs_with_hits.add(target)
 
-    missing_expected = [name for name in PLV_HALLMARK_ORDER if name not in profile_names]
+    missing_expected = [name for name in PLV_HALLMARK_ORDER[:10] if name not in profile_names]
     if missing_expected:
         _LOG.info('Hallmark database | missing_expected_profiles=%s', ', '.join(missing_expected))
     _LOG.debug(
@@ -679,7 +671,6 @@ def scan_nonplv_mcp(
     )
     return n_hits
 
-
 def _best_hallmark_except(o: Orf, excluded: Sequence[str]) -> Tuple[Optional[str], float, float]:
     excluded_set = set(excluded)
     candidates = [
@@ -692,13 +683,11 @@ def _best_hallmark_except(o: Orf, excluded: Sequence[str]) -> Tuple[Optional[str
     candidates.sort(key=lambda x: (x[1], -x[2]), reverse=True)
     return candidates[0]
 
-
 def classify_hallmarks(
     orfs_by_id: Dict[str, Orf],
     mcp_score_margin: float,
 ) -> Tuple[int, int, int]:
-    """Assign one primary PLV hallmark per ORF after PLV/non-PLV MCP classification.
-    """
+    """Assign each ORF its strongest supported PLV hallmark."""
     n_mcp = n_ambiguous = n_marked = 0
     for o in orfs_by_id.values():
         o.family = None
@@ -736,15 +725,13 @@ def classify_hallmarks(
     )
     return n_mcp, n_ambiguous, n_marked
 
-
 def scan_pfam(
     orfs_to_scan: List[Orf],
     pfam_hmm_path: Path,
     evalue: float,
     threads: int,
 ) -> None:
-    """Annotate candidate-region proteins with their best Pfam hit.
-    """
+    """Assign the best Pfam hit to each ORF."""
     if not orfs_to_scan:
         return
     alphabet = pyhmmer.easel.Alphabet.amino()
@@ -764,7 +751,6 @@ def scan_pfam(
                 if o is None:
                     continue
                 score, ev = float(hit.score), float(hit.evalue)
-                o.pfam_hits.append((acc_rec, hmm_name, score, ev))
                 if score > o.best_pfam_bitscore:
                     o.best_pfam_acc = acc_rec
                     o.best_pfam_name = hmm_name
@@ -774,7 +760,6 @@ def scan_pfam(
 
     _LOG.debug(f"Pfam-A scan: {n_hits:,} included hit(s) for candidate-region proteins")
 
-
 def _use_pgap_fallback(o: Orf) -> bool:
     """Use PGAP when Pfam did not provide an informative functional assignment."""
     if not o.best_pgap_acc:
@@ -783,7 +768,6 @@ def _use_pgap_fallback(o: Orf) -> bool:
         return True
     name = o.best_pfam_name.strip().lower()
     return name.startswith(("duf", "uncharacterized", "unknown", "hypothetical"))
-
 
 def _load_pgap_labels(database: Path) -> dict[str, str]:
     path = database / 'hmm_PGAP.tsv'
@@ -808,22 +792,16 @@ def _load_pgap_labels(database: Path) -> dict[str, str]:
     LOG.info('PGAP annotation labels loaded | entries=%d', len(labels))
     return labels
 
-
 def _pgap_profile_paths(database: Path) -> list[Path]:
     if not database.is_dir():
         raise NotADirectoryError(f'PGAP HMM profile directory not found: {database}')
-    paths = sorted(p for p in database.rglob('*') if p.is_file()
-                   and p.suffix.lower() in ('.hmm', '.hmm.gz'))
-    if not paths:
-        raise FileNotFoundError(f'No .hmm profiles in {database}')
-    return paths
-
+    return sorted(p for p in database.rglob('*') if p.is_file()
+                  and p.name.lower().endswith(('.hmm', '.hmm.gz')))
 
 def _iter_pgap_hmms(paths: Sequence[Path]):
     for path in paths:
         with pyhmmer.plan7.HMMFile(str(path)) as hmm_file:
             yield from hmm_file
-
 
 def scan_pgap(orfs_to_scan: list[Orf], database: Path, evalue: float,
               threads: int, labels: dict[str, str]) -> None:
@@ -859,10 +837,8 @@ def scan_pgap(orfs_to_scan: list[Orf], database: Path, evalue: float,
     LOG.info('PGAP annotation scan complete | proteins=%d | included_hits=%d | profiles=%d',
              len(seqs), count, len(profiles))
 
-
 def _is_plv_hallmark(o: Orf) -> bool:
     return o.family_source == "PLV_hallmark" and o.family is not None
-
 
 def parse_blastn_tabular(tab_path: Path) -> List[TirPair]:
     if not tab_path.exists() or not tab_path.read_text().strip():
@@ -911,7 +887,6 @@ def run_blastn_self(region_fa: Path, tab_out: Path) -> None:
         detail = (proc.stderr or proc.stdout or "unknown BLASTN error").strip()
         raise RuntimeError(f"TIR self-alignment failed (blastn exit {proc.returncode}): {detail}")
 
-
 def _dinucleotide_entropy(seq: str) -> float:
     seq = seq.upper()
     counts = Counter(seq[i:i + 2] for i in range(len(seq) - 1) if "N" not in seq[i:i + 2])
@@ -919,7 +894,6 @@ def _dinucleotide_entropy(seq: str) -> float:
     if total == 0:
         return 0.0
     return -sum((c / total) * math.log2(c / total) for c in counts.values())
-
 
 def _max_kmer_frac(seq: str, k: int) -> float:
     seq = seq.upper()
@@ -937,7 +911,6 @@ def _max_kmer_frac(seq: str, k: int) -> float:
         best = max(best, max(counts.values()) / len(kmers))
     return best
 
-
 def _max_tandem_period_fraction(seq: str, max_period: int) -> float:
     seq = seq.upper()
     best = 0.0
@@ -949,14 +922,12 @@ def _max_tandem_period_fraction(seq: str, max_period: int) -> float:
         best = max(best, frac)
     return best
 
-
 def _tir_is_low_complexity(seq: str, cfg: dict) -> bool:
     if not seq or _dinucleotide_entropy(seq) < cfg["tir_min_entropy"]:
         return True
     if any(_max_kmer_frac(seq, k) > cfg["tir_max_kmer_frac"] for k in (1, 2, 3, 4)):
         return True
     return _max_tandem_period_fraction(seq, cfg["tir_max_tandem_period"]) > cfg["tir_max_tandem_frac"]
-
 
 def find_tsd(left_flank: str, right_flank: str, k_min: int, k_max: int, max_slide: int) -> Optional[Tsd]:
     left, right = left_flank.upper(), right_flank.upper()
@@ -984,12 +955,10 @@ def find_tsd(left_flank: str, right_flank: str, k_min: int, k_max: int, max_slid
             return best
     return best
 
-
 def _tsd_status(tsd: Optional[Tsd]) -> str:
     if tsd is None:
         return "NODETECT"
     return "PERFECT" if tsd.mismatches == 0 else "IMPERFECT"
-
 
 def _tir_fields(tir: Optional[TirPair]) -> dict:
     if tir is None:
@@ -998,7 +967,6 @@ def _tir_fields(tir: Optional[TirPair]) -> dict:
         tir_length=tir.tir_length,
         tir_identity_pct=f"{tir.tir_identity:.2f}",
     )
-
 
 def _tsd_fields(tsd: Optional[Tsd]) -> dict:
     if tsd is None:
@@ -1013,7 +981,6 @@ def _tsd_fields(tsd: Optional[Tsd]) -> dict:
         tsd_conservation=_tsd_status(tsd),
     )
 
-
 def _annotation_name(o: Orf) -> str:
     """Return the GFF/inspection name: hallmark first, then Pfam, then hypothetical."""
     if _is_plv_hallmark(o):
@@ -1023,7 +990,6 @@ def _annotation_name(o: Orf) -> str:
     if o.best_pfam_name:
         return o.best_pfam_name
     return "hypothetical"
-
 
 def write_func_tsv(plvs: List[Plv], path: Path) -> None:
     columns = [
@@ -1060,7 +1026,6 @@ def write_func_tsv(plvs: List[Plv], path: Path) -> None:
                     pgap_evalue=f"{o.best_pgap_evalue:.2e}" if o.best_pgap_acc else "NA",
                 ))
 
-
 def write_nucleotide_fasta(plvs: List[Plv], fa: pyfastx.Fasta, genome_path: Path, path: Path) -> None:
     with open(path, "w") as fh:
         for p in plvs:
@@ -1072,7 +1037,6 @@ def write_nucleotide_fasta(plvs: List[Plv], fa: pyfastx.Fasta, genome_path: Path
             for i in range(0, len(seq), 80):
                 fh.write(seq[i:i + 80] + "\n")
 
-
 def write_protein_fasta(plvs: List[Plv], path: Path) -> None:
     with open(path, "w") as fh:
         for p in plvs:
@@ -1083,7 +1047,6 @@ def write_protein_fasta(plvs: List[Plv], path: Path) -> None:
                 fh.write(f">{p.plv_id}_{label}{marker} length={len(o.protein)}\n")
                 for j in range(0, len(o.protein), 80):
                     fh.write(o.protein[j:j + 80] + "\n")
-
 
 def write_cds_fasta(plvs: List[Plv], fa: pyfastx.Fasta, genome_path: Path, path: Path) -> None:
     with open(path, "w") as fh:
@@ -1098,7 +1061,6 @@ def write_cds_fasta(plvs: List[Plv], fa: pyfastx.Fasta, genome_path: Path, path:
                 fh.write(f">{p.plv_id}_{label}{marker} length={len(seq)}\n")
                 for j in range(0, len(seq), 80):
                     fh.write(seq[j:j + 80] + "\n")
-
 
 def write_marker_peps(plvs: List[Plv], outdir: Path, prefix: str) -> List[Path]:
     marker_dir = outdir / "marker"
@@ -1122,12 +1084,10 @@ def write_marker_peps(plvs: List[Plv], outdir: Path, prefix: str) -> List[Path]:
         written.append(path)
     return written
 
-
 def _gff_escape(value: str) -> str:
     """Escape a GFF3 attribute value without introducing separators."""
     from urllib.parse import quote
     return quote(str(value), safe="._:-|+*")
-
 
 def write_gff3(plvs: List[Plv], path: Path) -> None:
     with open(path, "w") as fh:
@@ -1203,43 +1163,40 @@ def write_gff3(plvs: List[Plv], path: Path) -> None:
                     f"{score_field}\t{'+' if o.strand >= 0 else '-'}\t0\t{attrs}\n"
                 )
 
-
 @dataclass
 class Candidate:
     contig: str
     contig_length: int
-    start: int                 # 1-based inclusive
+    start: int               
     end: int
-    plv_score: float          # model window score used during discovery
+    plv_score: float         
     max_win_score: float
-    n_support_win: int
     plv_id: str = ""
     orfs: list = field(default_factory=list)
     tir: Any = None
     tsd: Any = None
     families: list[str] = field(default_factory=list)
     gc: float = float("nan")
-    window_support: float = 0.0    # internal discovery diagnostic; never used for evidence ranking
     biological_score: int = 0
-    strong_window_score: Optional[float] = None  # highest spatially distinct fine-window scores
     category: str = ""
-    core_start: Optional[int] = None   # 1-based core from strongly scored windows
+    core_start: Optional[int] = None   
     core_end: Optional[int] = None
     tir_geometry: float = 0.0
-    scan_start: Optional[int] = None   # original sequence-supported interval
+    scan_start: Optional[int] = None  
     scan_end: Optional[int] = None
     boundary_status: str = "Window"
+    boundary_unresolved: bool = False
     boundary_conflicts: int = 0
     partial_hallmarks: int = 0
-    crossing_orfs: int = 0
     context_orfs: list[Orf] = field(default_factory=list, repr=False)
     independent_support_windows: int = 0
+    tir_hallmark_distance_rejected: int = 0
     @property
     def length(self) -> int:
         return self.end-self.start+1
 
 def validate_settings(cfg: dict) -> None:
-    for window, step in (("window", "stride"), ("refine_window", "refine_stride")):
+    for window, step in (("window", "step"), ("refine_window", "refine_step")):
         if not isinstance(cfg[window], int) or cfg[window] < 128 or cfg[window] % 128:
             raise ValueError(f"{window} must be a multiple of 128 and >=128")
         if not isinstance(cfg[step], int) or not 0 < cfg[step] <= cfg[window]:
@@ -1259,19 +1216,39 @@ def validate_settings(cfg: dict) -> None:
             raise ValueError(f'{name} must be a nonnegative integer')
     if cfg['orf_flank'] < cfg['orf_max_extension']:
         raise ValueError('orf_flank must be >= orf_max_extension to avoid missing complete ORFs')
-    if cfg['adaptive_stride'] <= 0 or cfg['adaptive_stride'] > cfg['refine_stride']:
-        raise ValueError('adaptive_stride must be positive and <= refine_stride')
+    if cfg['adaptive_step'] <= 0 or cfg['adaptive_step'] > cfg['refine_step']:
+        raise ValueError('adaptive_step must be positive and <= refine_step')
+    if (not isinstance(cfg['tir_max_hallmark_extension'], int)
+            or cfg['tir_max_hallmark_extension'] <= 0):
+        raise ValueError('tir_max_hallmark_extension must be a positive integer')
 
 
 def cli(argv: list[str] | None = None):
-    p = argparse.ArgumentParser(description="PLV identification in eukaryotic genome assemblies")
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "-h" in argv or "--help" in argv:
+        print(HELP_TEXT, end="")
+        raise SystemExit(0)
+    if "--version" in argv:
+        print(f"DeepPLV {VERSION}")
+        raise SystemExit(0)
+    p = argparse.ArgumentParser(
+        description="PLV identification in eukaryotic genome assemblies",
+        usage=USAGE_TEXT.removeprefix("Usage: ").rstrip(),
+        add_help=False,
+    )
     p.add_argument("genome", type=Path, help="Genome FASTA (.fna/.fa/.fasta, optionally .gz)")
-    p.add_argument("-db", "--db", required=True, type=Path, help="Database directory (checkpoint, hallmark HMMs; optional Pfam-A.hmm, hmm_PGAP/ and hmm_PGAP.tsv)")
-    p.add_argument("-g", "--gff", type=Path, help="Host annotation .gff/.gff3/.gtf (optionally .gz)")
-    p.add_argument("--prefix", type=str, help="PLV ID/file prefix (defaults to FASTA basename)")
-    p.add_argument("-o", "--outdir", type=Path, help="Output directory (default DeepPLV_YYYYMMDD)")
-    p.add_argument("-t", "--threads", type=int, default=4, help="CPU HMMER threads (default 4)")
-    return p.parse_args(argv)
+    p.add_argument("-db", "--db", required=True, type=Path,
+                   help="Database directory (checkpoint and HMM databases)")
+    p.add_argument("-g", "--gff", type=Path,
+                   help="Host annotation .gff/.gff3/.gtf (optionally .gz)")
+    p.add_argument("-p", "--prefix", type=str, default="DeepPLV",
+                   help="Output filename and PLV identifier prefix (default: DeepPLV)")
+    p.add_argument("-o", "--outdir", type=Path,
+                   help="Output directory (default DeepPLV_YYYYMMDD)")
+    p.add_argument("-t", "--threads", type=int, default=4,
+                   help="CPU HMMER threads (default 4)")
+    args = p.parse_args(argv)
+    return args
 
 
 def setup_log(path: Path):
@@ -1307,8 +1284,6 @@ def get_device(gpu: Any):
 
 
 def load_model(checkpoint: Path, device: torch.device):
-    # Training checkpoints contain dictionaries of tensors and primitive config values.
-    # Do not unsafe-unpickle unknown checkpoints. Use only your own trusted weights.
     try:
         state = torch.load(checkpoint, map_location="cpu", weights_only=True)
     except Exception as exc:
@@ -1323,24 +1298,25 @@ def load_model(checkpoint: Path, device: torch.device):
         raise ValueError(f"Checkpoint architecture {mcfg.get('architecture')!r} is not cnn_bilstm")
     if dcfg.get("strategy") != "multiclass" or dcfg.get("positive_label") != "PLV":
         raise ValueError("Use the selected multiclass CNN–BiLSTM PLV checkpoint")
-    if int(dcfg.get("max_window", 0)) < max(DEFAULTS["window"], DEFAULTS["refine_window"]):
-        raise ValueError("Scan window exceeds model training max_window")
+    required_window = max(DEFAULTS["window"], DEFAULTS["refine_window"])
+    if int(dcfg.get("max_window", 0)) < required_window:
+        raise ValueError(
+            f"Requested scan window ({required_window:,} bp) exceeds model training "
+            f"max_window ({int(dcfg.get('max_window', 0)):,} bp)"
+        )
     weights = state["model"]
     head_weight = weights.get("head.classifier.3.weight")
     if head_weight is None or head_weight.ndim != 2 or head_weight.shape[0] != 4:
         raise ValueError("Expected four output classes (NCLDV, PLV, Polintoviricetes, Virophage)")
-    # Training's labels.json preserves this four-class ID ordering. Since it was not
-    # serialized in best.pt, require the exact known integration label scheme.
     names = ("NCLDV", "PLV", "Polintoviricetes", "Virophage")
     model = build(mcfg, num_classes=4, strategy="multiclass")
     model.load_state_dict(weights, strict=True)
     model.to(device).eval()
     LOG.info("Model loaded | checkpoint=%s | epoch=%s | max_window=%s | device=%s",
              checkpoint.name, state.get("epoch"), dcfg["max_window"], device)
-    return model, names.index("PLV"), int(dcfg["max_window"])
+    return model, names.index("PLV")
 
-
-def window_starts(length: int, width: int, stride: int) -> Iterator[int]:
+def window_starts(length: int, width: int, step: int) -> Iterator[int]:
     """0-based starts; include tail window once, even on non-divisible contigs."""
     if length <= 0:
         return
@@ -1348,11 +1324,94 @@ def window_starts(length: int, width: int, stride: int) -> Iterator[int]:
         yield 0
         return
     last = length - width
-    for x in range(0, last + 1, stride):
+    for x in range(0, last + 1, step):
         yield x
-    if last % stride:
+    if last % step:
         yield last
 
+def _window_count(length: int, width: int, step: int) -> int:
+    """Count starts generated by window_starts without materializing them."""
+    if length <= 0:
+        return 0
+    take = min(width, length)
+    if length <= take:
+        return 1
+    last = length - take
+    return last // step + 1 + int(last % step != 0)
+
+
+class ProgressBar:
+    """Interactive progress bar or timestamped milestones for redirected runs."""
+
+    def __init__(self, label: str, total: int, stream=None):
+        self.label = label
+        self.total = max(0, int(total))
+        self.count = 0
+        self.stream = stream if stream is not None else sys.stderr
+        self.interactive = bool(getattr(self.stream, "isatty", lambda: False)())
+        self.last_drawn = -1
+        self.draw_interval = max(1, self.total // 200)
+        self.next_report = 10
+        if self.total:
+            if self.interactive:
+                self._draw(force=True)
+            else:
+                LOG.info('%s', self._line())
+
+    def _line(self) -> str:
+        fraction = self.count / self.total if self.total else 1.0
+        fraction = min(1.0, fraction)
+        width = 24
+        filled = min(width, int(fraction * width))
+        bar = '=' * filled + ' ' * (width - filled)
+        return (f'{self.label} [{bar}] {100 * fraction:5.1f}% '
+                f'({self.count:,}/{self.total:,})')
+
+    def _draw(self, force: bool = False):
+        if not self.interactive or not self.total:
+            return
+        if not force and self.count != self.total and self.count - self.last_drawn < self.draw_interval:
+            return
+        self.stream.write('\r' + self._line())
+        self.stream.flush()
+        self.last_drawn = self.count
+
+    def update(self, amount: int = 1):
+        if not self.total:
+            return
+        self.count = min(self.total, self.count + max(0, int(amount)))
+        if self.interactive:
+            self._draw()
+        elif self.count < self.total:
+            percent = 100.0 * self.count / self.total
+            if percent >= self.next_report:
+                LOG.info('%s', self._line())
+                self.next_report = (int(percent // 10) + 1) * 10
+
+    def close(self):
+        if self.interactive and self.total:
+            self.stream.write('\r\x1b[2K')
+            self.stream.flush()
+        if self.total == 0:
+            LOG.info('%s | skipped (no eligible windows)', self.label)
+        else:
+            LOG.info('%s', self._line())
+        self.interactive = False
+
+def _expected_windows(fa, width: int, step: int, short_contig_min: Optional[int] = None) -> int:
+    total = 0
+    for rec in fa:
+        length = len(rec)
+        if length <= 0:
+            continue
+        if length < width:
+            if short_contig_min is not None and length < short_contig_min:
+                continue
+            effective_width = length
+        else:
+            effective_width = width
+        total += _window_count(length, effective_width, step)
+    return total
 
 def encode_batch(sequences: list[str], rc: bool) -> tuple[torch.Tensor, torch.Tensor]:
     if not sequences:
@@ -1369,7 +1428,6 @@ def encode_batch(sequences: list[str], rc: bool) -> tuple[torch.Tensor, torch.Te
         ids[i, :len(encoded)] = encoded
         lengths[i] = len(encoded)
     return torch.from_numpy(ids), torch.from_numpy(lengths)
-
 
 class Scorer:
     def __init__(self, model, plv_index: int, device: torch.device, batch_size: int, rc_average: bool):
@@ -1393,22 +1451,25 @@ class Scorer:
         return probs.cpu().tolist()
 
     def score_windows(self, fa, contig: str, clen: int, start0: int, end0: int,
-                      width: int, step: int, max_n: float):
-        """Stream batches of windows on interval [start0, end0) in genome coordinates.
-
-        Start positions cover only windows inside the interval; the end is anchored.
-        For contigs shorter than width, use the whole contig.
-        """
+                      width: int, step: int, max_n: float,
+                      progress: Optional[ProgressBar] = None,
+                      batch_size: Optional[int] = None):
+        """Score sequence windows across a genomic interval."""
         interval_len = end0 - start0
         if interval_len <= 0:
             return []
         take = min(width, interval_len)
+        batch_limit = self.batch_size if batch_size is None else int(batch_size)
+        if batch_limit < 1:
+            raise ValueError("Window-scoring batch_size must be positive")
         sequences, coords = [], []
         def flush():
             if sequences:
                 scores = self.probabilities(sequences)
                 output = [(s, e, p) for (s, e), p in zip(coords, scores)]
                 sequences.clear(); coords.clear()
+                if progress is not None:
+                    progress.update(len(output))
                 return output
             return []
         for rel in window_starts(interval_len, take, step):
@@ -1418,10 +1479,12 @@ class Scorer:
                 raise RuntimeError(f"FASTA fetch returned wrong length for {contig}:{s+1}-{e}")
             n_ambiguous = len(seq) - sum(seq.count(base) for base in "ACGT")
             if n_ambiguous / len(seq) > max_n:
+                if progress is not None:
+                    progress.update()
                 continue
             coords.append((s, e))
             sequences.append(seq)
-            if len(sequences) == self.batch_size:
+            if len(sequences) >= batch_limit:
                 yield from flush()
         yield from flush()
 
@@ -1438,21 +1501,10 @@ def merge_intervals(records: list[tuple[int, int]], gap: int = 0) -> list[tuple[
             out.append([s, e])
     return [(s, e) for s, e in out]
 
-
-# Candidate identification and biological refinement
-
 def aggregate_window_evidence(windows: list[tuple[int,int,float]],
                               start0: int, end0: int,
-                              high_threshold: float) -> tuple[Optional[float], float, Optional[tuple[int,int]]]:
-    """Window scores -> per-base weighted mean, without duplicated window votes.
-
-    The interval is bounded by max_plv_length; memory is O(candidate length).
-    The center of a window has full weight; its terminal 15% has half weight.
-    The returned consistency is an internal diagnostic: percent of covered
-    positions whose aggregated window score exceeds high_threshold. Neither
-    consistency nor window-support indices are exported in the summary.
-    These are ranking features, not nucleotide-level probabilities.
-    """
+                              high_threshold: float) -> tuple[Optional[float], Optional[tuple[int,int]]]:
+    """Aggregate overlapping window scores into regional evidence."""
     size=end0-start0
     if size <= 0:
         return None, 0.0, None
@@ -1470,7 +1522,6 @@ def aggregate_window_evidence(windows: list[tuple[int,int,float]],
             ds[a]+=float(prob)*weight; ds[b]-=float(prob)*weight
             dw[a]+=weight; dw[b]-=weight
     scores=np.cumsum(ds[:-1]); weights=np.cumsum(dw[:-1])
-    # Floating point cancellation can make otherwise-covered positions tiny negative.
     covered=weights>1e-8
     if not np.any(covered):
         return None, 0.0, None
@@ -1478,80 +1529,33 @@ def aggregate_window_evidence(windows: list[tuple[int,int,float]],
     local[covered]=np.clip(scores[covered]/weights[covered],0,1)
     confidence=float(np.mean(local[covered]))
     strong=covered & (local>=high_threshold)
-    consistency=100.0*float(np.count_nonzero(strong))/float(np.count_nonzero(covered))
     indices=np.flatnonzero(strong)
     core=(start0+int(indices[0])+1, start0+int(indices[-1])+1) if len(indices) else None
-    return confidence, consistency, core
-
-
-def _window_support_index(strong_window: float, regional_mean: float) -> float:
-    """0..100 model-derived support index, not a nucleotide-level probability.
-
-    The model is a sequence classifier. Use score magnitudes instead of the
-    previous fraction of bases exceeding a 0.90 threshold.
-    """
-    strong=float(np.clip(strong_window,0.0,1.0))
-    regional=float(np.clip(regional_mean,0.0,1.0))
-    return 100.0*(0.70*strong+0.30*regional)
+    return confidence, core
 
 
 def refresh_final_window_support(fa, scorer, candidates: list[Candidate], cfg: dict) -> None:
-    """Re-evaluate model support on the final interval for score calculation.
-
-    Scores are window-level evidence, not calibrated nucleotide probabilities.
-    This optional rescreen is used solely to check the evidence requirements
-    for hallmark-free TIR candidates; never for final PLV evidence ranking.
-    """
+    """Recalculate model support on final marker-free candidates."""
     if not candidates:
         return
     unscorable = 0
     for c in candidates:
         windows=list(scorer.score_windows(
             fa,c.contig,c.contig_length,c.start-1,c.end,
-            cfg['refine_window'],cfg['refine_stride'],cfg['max_n_fraction']))
-        regional,_,_=aggregate_window_evidence(
+            cfg['refine_window'],cfg['refine_step'],cfg['max_n_fraction']))
+        regional,_=aggregate_window_evidence(
             windows,c.start-1,c.end,cfg['min_score'])
         if regional is None:
-            # Missing windows (e.g. highly ambiguous sequence) should never be
-            # interpreted as positive evidence.
             c.plv_score=0.0
-            c.strong_window_score=0.0
             c.max_win_score=0.0
-            c.n_support_win=0
             c.independent_support_windows=0
-            c.window_support=0.0
             unscorable += 1
             continue
         c.plv_score=float(regional)
-        c.strong_window_score=_strong_window_signal(windows,cfg['refine_stride'])
         c.max_win_score=max((p for _,_,p in windows),default=0.0)
-        c.n_support_win=sum(p >= cfg['min_score'] for _,_,p in windows)
-        c.independent_support_windows=_distinct_positive_windows(windows,cfg['min_score'],cfg['refine_stride'])
-        c.window_support=_window_support_index(c.strong_window_score,c.plv_score)
+        c.independent_support_windows=_distinct_positive_windows(windows,cfg['min_score'],cfg['refine_step'])
     LOG.info('Marker-free candidate sequence screening complete | regions=%d | unscorable=%d',
              len(candidates), unscorable)
-
-
-def _strong_window_signal(windows: list[tuple[int,int,float]], step: int, limit: int = 5) -> float:
-    """Mean of up to five top-scoring, spatially separated windows.
-
-    This is a model-ranking feature, not a base-wise posterior. Windows with
-    centers closer than half the fine window width are not selected twice.
-    """
-    if not windows:
-        return 0.0
-    ordered = sorted(windows, key=lambda item: item[2], reverse=True)
-    chosen = []
-    for left, right, score in ordered:
-        center = 0.5 * (left + right)
-        min_sep = max(float(step), 0.5 * (right - left))
-        if any(abs(center - old_center) < min_sep for old_center, _ in chosen):
-            continue
-        chosen.append((center, float(score)))
-        if len(chosen) >= limit:
-            break
-    return float(np.clip(np.mean([p for _, p in chosen]), 0.0, 1.0))
-
 
 
 def split_supported_regions(windows, start: int, end: int, cfg: dict):
@@ -1573,160 +1577,167 @@ def split_supported_regions(windows, start: int, end: int, cfg: dict):
     return [(a, b) for a, b in zip(bounds, bounds[1:])
             if b - a >= cfg['min_plv_length']]
 
-
 def scan_candidates(fa, scorer: Scorer, cfg: dict) -> list[Candidate]:
-    """Two-pass streaming discovery with high-score seeds and lower-score extension.
-
-    The neural model is trained on viral contigs, not host bases; the fine scan
-    reports window-level evidence, not nucleotide-exact boundaries.
-    """
+    """Original 8-kb discovery strategy, with a single clean progress bar."""
     results = []
     n_coarse = n_seed = n_contigs = n_fine = oversized = 0
-    for rec in fa:
-        contig, length = rec.name, len(rec)
-        if length == 0:
-            continue
-        n_contigs += 1
-        islands = []
-        for s, e, p in scorer.score_windows(fa, contig, length, 0, length,
-                cfg['window'], cfg['stride'], cfg['max_n_fraction']):
-            n_coarse += 1
-            if p < cfg['min_score']:
+    progress = ProgressBar("8-kb scan", _expected_windows(fa, cfg['window'], cfg['step']))
+    try:
+        for rec in fa:
+            contig, length = rec.name, len(rec)
+            if length == 0:
                 continue
-            n_seed += 1
-            if islands and s <= islands[-1][1] + cfg['coarse_merge_gap']:
-                islands[-1] = (islands[-1][0], max(e, islands[-1][1]))
-            else:
-                islands.append((s,e))
-        if not islands:
-            if n_contigs % cfg['progress_every_contigs'] == 0:
-                LOG.info('Screening progress | contigs=%s | windows=%s | regions=%s',
-                         f'{n_contigs:,}',f'{n_coarse:,}',f'{len(results):,}')
-            continue
-        ranges = []
-        for s,e in islands:
-            for sub in range(s,e,cfg['max_coarse_island']):
-                lo=max(0,sub-cfg['refine_flank'])
-                hi=min(length,min(e,sub+cfg['max_coarse_island'])+cfg['refine_flank'])
-                ranges.append((lo,hi))
-        bounded=[]
-        for rs,re in sorted(ranges):
-            if bounded and rs <= bounded[-1][1] and re-bounded[-1][0] <= cfg['max_coarse_island']+2*cfg['refine_flank']:
-                bounded[-1]=(bounded[-1][0],max(bounded[-1][1],re))
-            else:
-                bounded.append((rs,re))
-        contig_regions=[]
-        fine_evidence={}
-        for rs,re in bounded:
-            fine=list(scorer.score_windows(fa,contig,length,rs,re,
-                    cfg['refine_window'], cfg['refine_stride'],cfg['max_n_fraction']))
-            n_fine += len(fine)
-            for ss,ee,pp in fine:
-                fine_evidence[(ss,ee)] = pp
-            if not fine:
+            n_contigs += 1
+            islands = []
+            for s, e, p in scorer.score_windows(
+                    fa, contig, length, 0, length, cfg['window'], cfg['step'],
+                    cfg['max_n_fraction'], progress=progress):
+                n_coarse += 1
+                if p < cfg['min_score']:
+                    continue
+                n_seed += 1
+                if islands and s <= islands[-1][1] + cfg['coarse_merge_gap']:
+                    islands[-1] = (islands[-1][0], max(e, islands[-1][1]))
+                else:
+                    islands.append((s, e))
+            if not islands:
                 continue
-            # Use lower-threshold windows to extend regions seeded by high values.
-            ext=[(s,e) for s,e,p in fine if p >= cfg['extend_score']]
-            groups=merge_intervals(ext,cfg['refined_merge_gap'])
-            groups=[piece for a,b in groups for piece in split_supported_regions(fine,a,b,cfg)]
-            for a,b in groups:
-                local=[p for s,e,p in fine if s<b and e>a]
-                if not local or max(local) < cfg['min_score']:
+            ranges = []
+            for s, e in islands:
+                for sub in range(s, e, cfg['max_coarse_island']):
+                    lo = max(0, sub - cfg['refine_flank'])
+                    hi = min(length, min(e, sub + cfg['max_coarse_island']) + cfg['refine_flank'])
+                    ranges.append((lo, hi))
+            bounded = []
+            for rs, re_ in sorted(ranges):
+                if (bounded and rs <= bounded[-1][1]
+                        and re_ - bounded[-1][0] <= cfg['max_coarse_island'] + 2 * cfg['refine_flank']):
+                    bounded[-1] = (bounded[-1][0], max(bounded[-1][1], re_))
+                else:
+                    bounded.append((rs, re_))
+            contig_regions = []
+            fine_evidence = {}
+            for rs, re_ in bounded:
+                fine = list(scorer.score_windows(
+                    fa, contig, length, rs, re_, cfg['refine_window'],
+                    cfg['refine_step'], cfg['max_n_fraction']))
+                n_fine += len(fine)
+                for ss, ee, pp in fine:
+                    fine_evidence[(ss, ee)] = pp
+                if not fine:
                     continue
-                if b-a < cfg['min_plv_length']:
-                    continue
-                # Treat extremely large islands conservatively instead of producing
-                # a biologically implausible >max_plv_length interval.
-                if b-a > cfg['max_plv_length']:
-                    oversized += 1
-                    continue
-                # Base-normalized support: overlapping windows must not contribute
-                # multiple votes simply because their stride is small. Weight the
-                # central 70% of each fine window more than its edges.
-                neural, support, core = aggregate_window_evidence(
-                    fine, a, b, cfg['min_score'])
-                if neural is None:
-                    continue
-                strong=sum(p>=cfg['min_score'] for s,e,p in fine if s<b and e>a)
-                cs,ce = core if core is not None else (a+1,b)
-                peak=_strong_window_signal(
-                    [(s,e,p) for s,e,p in fine if s < b and e > a],cfg['refine_stride'])
-                contig_regions.append(Candidate(
-                    contig,length,a+1,b,neural,max(local),strong,
-                    window_support=_window_support_index(peak,neural),
-                    strong_window_score=peak,
-                    core_start=cs,core_end=ce,
-                    scan_start=a+1,scan_end=b))
-        # Join scan-chunk overlap using the original window evidence. Where
-        # islands are genuinely near each other, extend to cover the bridge.
-        contig_regions.sort(key=lambda x:(x.start,x.end))
-        consolidated=[]
-        for cand in contig_regions:
-            if consolidated and cand.start <= consolidated[-1].end + cfg['refined_merge_gap']:
-                old=consolidated[-1]
-                new_end=max(old.end,cand.end)
-                if new_end-old.start+1 <= cfg['max_plv_length']:
-                    old_len, add_len = old.length, cand.length
-                    old.end=new_end
-                    old.plv_score=(old.plv_score*old_len+cand.plv_score*add_len)/max(1,old_len+add_len)
-                    old.max_win_score=max(old.max_win_score,cand.max_win_score)
-                    old.n_support_win+=cand.n_support_win
-                    old.window_support=(old.window_support*old_len+cand.window_support*add_len)/max(1,old_len+add_len)
-                    old.core_start=min(old.core_start or old.start,cand.core_start or cand.start)
-                    old.core_end=max(old.core_end or old.end,cand.core_end or cand.end)
-                    old.scan_end=new_end
-                    continue
-            consolidated.append(cand)
-        # Recompute all scores from the union of unique fine windows after
-        # chunk merging. This avoids double-counting overlaps and max-biased
-        # support scores when separate scan islands merge into one candidate.
-        evidence=[(a,b,p) for (a,b),p in fine_evidence.items()]
-        for cand in consolidated:
-            overlapping=[(a,b,p) for a,b,p in evidence if a<cand.end and b>=cand.start]
-            neural,support,core=aggregate_window_evidence(
-                overlapping,cand.start-1,cand.end,cfg['min_score'])
-            if neural is not None:
-                cand.plv_score=neural
-                cand.n_support_win=sum(p>=cfg['min_score'] for _,_,p in overlapping)
-                cand.max_win_score=max((p for _,_,p in overlapping),default=0.0)
-                cand.strong_window_score=_strong_window_signal(overlapping,cfg['refine_stride'])
-                cand.window_support=_window_support_index(cand.strong_window_score,neural)
-                cand.core_start,cand.core_end=core if core else (cand.start,cand.end)
-                cand.scan_start,cand.scan_end=cand.start,cand.end
-        results.extend(consolidated)
-        if n_contigs % cfg['progress_every_contigs'] == 0:
-            LOG.info('Screening progress | contigs=%s | windows=%s | regions=%s',
-                     f'{n_contigs:,}',f'{n_coarse:,}',f'{len(results):,}')
-    LOG.info('Genome screening complete | contigs=%s | coarse_windows=%s | seed_windows=%s | '
-             'refined_windows=%s | regions=%s | oversized_excluded=%s',
+                ext = [(s, e) for s, e, p in fine if p >= cfg['extend_score']]
+                groups = merge_intervals(ext, cfg['refined_merge_gap'])
+                groups = [piece for a, b in groups for piece in split_supported_regions(fine, a, b, cfg)]
+                for a, b in groups:
+                    local = [p for s, e, p in fine if s < b and e > a]
+                    if not local or max(local) < cfg['min_score']:
+                        continue
+                    if b - a < cfg['min_plv_length']:
+                        continue
+                    if b - a > cfg['max_plv_length']:
+                        oversized += 1
+                        continue
+                    neural, core = aggregate_window_evidence(fine, a, b, cfg['min_score'])
+                    if neural is None:
+                        continue
+                    cs, ce = core if core is not None else (a + 1, b)
+                    contig_regions.append(Candidate(
+                        contig, length, a + 1, b, neural, max(local),
+                        core_start=cs, core_end=ce,
+                        scan_start=a + 1, scan_end=b))
+            contig_regions.sort(key=lambda x: (x.start, x.end))
+            consolidated = []
+            for cand in contig_regions:
+                if consolidated and cand.start <= consolidated[-1].end + cfg['refined_merge_gap']:
+                    old = consolidated[-1]
+                    new_end = max(old.end, cand.end)
+                    if new_end - old.start + 1 <= cfg['max_plv_length']:
+                        old_len, add_len = old.length, cand.length
+                        old.end = new_end
+                        old.plv_score = (old.plv_score * old_len + cand.plv_score * add_len) / max(1, old_len + add_len)
+                        old.max_win_score = max(old.max_win_score, cand.max_win_score)
+                        old.core_start = min(old.core_start or old.start, cand.core_start or cand.start)
+                        old.core_end = max(old.core_end or old.end, cand.core_end or cand.end)
+                        old.scan_end = new_end
+                        continue
+                consolidated.append(cand)
+            evidence = [(a, b, p) for (a, b), p in fine_evidence.items()]
+            for cand in consolidated:
+                overlapping = [(a, b, p) for a, b, p in evidence if a < cand.end and b >= cand.start]
+                neural, core = aggregate_window_evidence(
+                    overlapping, cand.start - 1, cand.end, cfg['min_score'])
+                if neural is not None:
+                    cand.plv_score = neural
+                    cand.max_win_score = max((p for _, _, p in overlapping), default=0.0)
+                    cand.core_start, cand.core_end = core if core else (cand.start, cand.end)
+                    cand.scan_start, cand.scan_end = cand.start, cand.end
+            results.extend(consolidated)
+    finally:
+        progress.close()
+    LOG.info('Genome screening complete | mode=legacy | contigs=%s | coarse_windows=%s | '
+             'seed_windows=%s | refined_windows=%s | regions=%s | oversized_excluded=%s',
              f'{n_contigs:,}', f'{n_coarse:,}', f'{n_seed:,}', f'{n_fine:,}',
              f'{len(results):,}', f'{oversized:,}')
     return results
-
 
 
 def adaptive_refine_candidates(fa, scorer, candidates: list[Candidate], cfg: dict) -> None:
     if not cfg['adaptive_edge'] or not candidates:
         return
     width = cfg['refine_window']
-    stride = cfg['adaptive_stride']
+    step = cfg['adaptive_step']
     flank = cfg['adaptive_flank']
-    adjusted = 0
-    for c in candidates:
-        if c.contig_length <= width:
+    by_edge = defaultdict(list)
+    batch_seqs, batch_meta = [], []
+
+    def flush():
+        if not batch_seqs:
+            return
+        scores = scorer.probabilities(batch_seqs)
+        if len(scores) != len(batch_meta):
+            raise RuntimeError('Adaptive inference returned an unexpected number of scores')
+        for (key, start, end), probability in zip(batch_meta, scores):
+            by_edge[key].append((start, end, probability))
+        batch_seqs.clear()
+        batch_meta.clear()
+
+    for index, cand in enumerate(candidates):
+        if cand.contig_length <= width:
             continue
-        old_start, old_end = c.start, c.end
         for side in ('left', 'right'):
-            edge0 = c.start - 1 if side == 'left' else c.end
+            edge0 = cand.start - 1 if side == 'left' else cand.end
             anchor = edge0 if side == 'left' else edge0 - width
             first = max(0, anchor - flank)
-            last = min(c.contig_length - width, anchor + flank)
+            last = min(cand.contig_length - width, anchor + flank)
             if last <= first:
                 continue
-            windows = list(scorer.score_windows(
-                fa, c.contig, c.contig_length, first, last + width,
-                width, stride, cfg['max_n_fraction']))
-            windows = sorted(windows, key=lambda w: w[0])
+            interval = last + width - first
+            take = min(width, interval)
+            for rel in window_starts(interval, take, step):
+                start0 = first + rel
+                end0 = start0 + take
+                seq = fa.fetch(cand.contig, (start0 + 1, end0)).upper()
+                if len(seq) != end0 - start0:
+                    raise RuntimeError(f'FASTA fetch returned wrong length for {cand.contig}:{start0 + 1}-{end0}')
+                n_ambiguous = len(seq) - sum(seq.count(base) for base in 'ACGT')
+                if n_ambiguous / len(seq) > cfg['max_n_fraction']:
+                    continue
+                batch_seqs.append(seq)
+                batch_meta.append(((index, side), start0, end0))
+                if len(batch_seqs) >= scorer.batch_size:
+                    flush()
+    flush()
+
+    adjusted = 0
+    for index, cand in enumerate(candidates):
+        if cand.contig_length <= width:
+            continue
+        old_start, old_end = cand.start, cand.end
+        for side in ('left', 'right'):
+            edge0 = cand.start - 1 if side == 'left' else cand.end
+            anchor = edge0 if side == 'left' else edge0 - width
+            windows = sorted(by_edge.get((index, side), ()), key=lambda item: item[0])
             if len(windows) < 3:
                 continue
             crossings = []
@@ -1740,30 +1751,27 @@ def adaptive_refine_candidates(fa, scorer, candidates: list[Candidate], cfg: dic
             boundary = min(crossings)[1]
             if side == 'left':
                 new_start = boundary + 1
-                if (new_start < c.end and new_start <= (c.core_start or c.end) and
-                    cfg['min_plv_length'] <= c.end - new_start + 1 <= cfg['max_plv_length']):
-                    c.start = new_start
+                if (new_start < cand.end and new_start <= (cand.core_start or cand.end) and
+                    cfg['min_plv_length'] <= cand.end - new_start + 1 <= cfg['max_plv_length']):
+                    cand.start = new_start
             else:
                 new_end = boundary
-                if (new_end > c.start and new_end >= (c.core_end or c.start) and
-                    cfg['min_plv_length'] <= new_end - c.start + 1 <= cfg['max_plv_length']):
-                    c.end = new_end
-        if (c.start, c.end) != (old_start, old_end):
-            c.scan_start, c.scan_end = c.start, c.end
+                if (new_end > cand.start and new_end >= (cand.core_end or cand.start) and
+                    cfg['min_plv_length'] <= new_end - cand.start + 1 <= cfg['max_plv_length']):
+                    cand.end = new_end
+        if (cand.start, cand.end) != (old_start, old_end):
+            cand.scan_start, cand.scan_end = cand.start, cand.end
+            cand.boundary_unresolved = False
             adjusted += 1
-    LOG.info('Adaptive boundary localization complete | regions=%d | adjusted=%d | stride=%d bp',
-             len(candidates), adjusted, stride)
-
+    LOG.info('Adaptive boundary localization complete | regions=%d | adjusted=%d | step=%d bp',
+             len(candidates), adjusted, step)
 
 def tir_intersects_orf(tir: TirPair, orf: Orf) -> bool:
     return ((orf.start <= tir.left_end and orf.end >= tir.left_start) or
             (orf.start <= tir.right_end and orf.end >= tir.right_start))
 
-
 def _tir_quality(t: TirPair) -> float:
-    """Original conservative ranking, while accepting identity >=65%."""
     return 0.8 * (t.tir_identity / 100.0) + 0.2 * min(t.tir_length, 1000) / 1000.0
-
 
 def _tsd_for_boundaries(fa, genome: Path, contig: str, length: int,
                         ls: int, re: int, cfg: dict):
@@ -1773,25 +1781,48 @@ def _tsd_for_boundaries(fa, genome: Path, contig: str, length: int,
         return None
     return find_tsd(left, right, cfg['tsd_min'], cfg['tsd_max'], cfg['tsd_max_slide'])
 
+def _candidate_hallmark_core(cand: Candidate) -> list[Orf]:
+    """Return candidate-core ORFs supported by the PLV hallmark HMM only."""
+    markers = [o for o in cand.orfs if _is_plv_hallmark(o)]
+    if markers:
+        return markers
+    scan_start = cand.scan_start or cand.start
+    scan_end = cand.scan_end or cand.end
+    return [o for o in cand.context_orfs
+            if _is_plv_hallmark(o) and o.start <= scan_end and o.end >= scan_start]
 
 def select_tir_for_candidate(pairs, offset1: int, region_seq: str,
                              cand: Candidate, cfg: dict, fa=None, genome=None,
-                             forbidden: set[tuple[int, int]] | None = None):
-    """Initial single-search TIR selector, independent of hallmark presence.
-
-    At least 65% TIR identity, plausible span and sufficient overlap with the
-    candidate are required. Low-complexity inverted repeats remain excluded.
-    """
+                             forbidden: set[tuple[int, int]] | None = None,
+                             evaluation_cache: dict | None = None):
+    """Select a structurally valid TIR pair close to the PLV-HMM hallmark core."""
+    if evaluation_cache is not None and 'viable' in evaluation_cache:
+        viable = [item for item in evaluation_cache['viable']
+                  if forbidden is None or (item[1].left_start, item[1].right_end) not in forbidden]
+        if not viable:
+            cand.tir_geometry = 0.0
+            return None, None
+        winner = viable[0]
+        cand.tir_geometry = winner[3]
+        return winner[1], winner[2]
     viable = []
+    scan_start = cand.scan_start or cand.start
+    scan_end = cand.scan_end or cand.end
+    scan_len = scan_end - scan_start + 1
+    markers = _candidate_hallmark_core(cand)
+    hallmark_start = min((o.start for o in markers), default=None)
+    hallmark_end = max((o.end for o in markers), default=None)
+    max_extension = cfg['tir_max_hallmark_extension']
+
     for t in pairs:
         if not (1 <= t.left_start <= t.left_end < t.right_start <=
                 t.right_end <= len(region_seq)):
             continue
         ls, le = t.left_start + offset1 - 1, t.left_end + offset1 - 1
         rs, re = t.right_start + offset1 - 1, t.right_end + offset1 - 1
-        span = re - ls + 1
         if forbidden and (ls, re) in forbidden:
             continue
+        span = re - ls + 1
         if not (cfg['tir_min_len'] <= t.tir_length <= cfg['tir_max_len'] and
                 cfg['tir_min_len'] <= t.right_end - t.right_start + 1 <= cfg['tir_max_len'] and
                 t.tir_identity >= cfg['tir_min_id'] and
@@ -1802,38 +1833,53 @@ def select_tir_for_candidate(pairs, offset1: int, region_seq: str,
         rseq = region_seq[t.right_start - 1:t.right_end]
         if _tir_is_low_complexity(lseq, cfg) or _tir_is_low_complexity(rseq, cfg):
             continue
-        overlap = max(0, min(cand.scan_end or cand.end, re) -
-                      max(cand.scan_start or cand.start, ls) + 1)
-        scan_len = (cand.scan_end or cand.end) - (cand.scan_start or cand.start) + 1
+        overlap = max(0, min(scan_end, re) - max(scan_start, ls) + 1)
         if overlap / max(1, scan_len) < cfg['min_tir_coverage']:
             continue
+
         absolute = TirPair(ls, le, rs, re, t.tir_length, t.insert_size,
                            t.tir_identity, t.score, t.matches, t.total,
                            t.gaps, t.tir_evalue)
         if any(tir_intersects_orf(absolute, o) for o in cand.context_orfs
                if _is_plv_hallmark(o)):
             continue
-        markers = [o for o in cand.context_orfs if _is_plv_hallmark(o)
-                   and o.start <= (cand.scan_end or cand.end)
-                   and o.end >= (cand.scan_start or cand.start)]
-        if any(not (le < o.start and o.end < rs) for o in markers):
-            continue
+
+        distance_penalty = 0.0
+        if markers:
+            if any(not (le < o.start and o.end < rs) for o in markers):
+                continue
+            left_extension = max(0, hallmark_start - le - 1)
+            right_extension = max(0, rs - hallmark_end - 1)
+            max_gap = max(left_extension, right_extension)
+            if max_gap > max_extension:
+                if forbidden is not None:
+                    forbidden.add((ls, re))
+                cand.tir_hallmark_distance_rejected += 1
+                continue
+            distance_penalty = 1.5 * (
+                0.7 * max_gap / max_extension
+                + 0.3 * (left_extension + right_extension) / (2.0 * max_extension)
+            )
+
         tsd = (_tsd_for_boundaries(fa, genome, cand.contig, cand.contig_length,
                                    ls, re, cfg) if fa is not None else None)
-        edge_distance = abs(ls - (cand.scan_start or cand.start)) + abs(re - (cand.scan_end or cand.end))
+        edge_distance = abs(ls - scan_start) + abs(re - scan_end)
         geometry = max(0.0, 1.0 - edge_distance / max(10000, scan_len * 2))
-        rank = (5.0 * _tir_quality(absolute) +
-                (0.9 if tsd is not None and tsd.length >= 5 and tsd.mismatches == 0 else 0.0) +
-                0.7 * geometry)
+        rank = (5.0 * _tir_quality(absolute)
+                + (0.9 if tsd is not None and tsd.length >= 5 and tsd.mismatches == 0 else 0.0)
+                + 0.7 * geometry
+                - distance_penalty)
         viable.append((rank, absolute, tsd, geometry))
+
+    viable.sort(key=lambda x: (x[0], x[1].tir_identity, -x[1].tir_length), reverse=True)
+    if evaluation_cache is not None:
+        evaluation_cache['viable'] = viable
     if not viable:
         cand.tir_geometry = 0.0
         return None, None
-    viable.sort(key=lambda x: (x[0], x[1].tir_identity, -x[1].tir_length), reverse=True)
     winner = viable[0]
     cand.tir_geometry = winner[3]
     return winner[1], winner[2]
-
 
 def _annotate_tir_context(fa, genome: Path, cand: Candidate, db: Path,
                           threads: int, cfg: dict) -> list[Orf]:
@@ -1862,6 +1908,21 @@ def _annotate_tir_context(fa, genome: Path, cand: Candidate, db: Path,
     return list(found.values())
 
 
+def _blast_tir_region(job: tuple[int, str, int, str], directory: Path):
+    index, sequence, left, _ = job
+    fasta = directory / f'region_{index:08d}.fna'
+    table = directory / f'hits_{index:08d}.tsv'
+    try:
+        with fasta.open('w', encoding='ascii') as handle:
+            handle.write('>candidate\n')
+            for offset in range(0, len(sequence), 80):
+                handle.write(sequence[offset:offset + 80] + '\n')
+        run_blastn_self(fasta, table)
+        return left, sequence, parse_blastn_tabular(table)
+    finally:
+        fasta.unlink(missing_ok=True)
+        table.unlink(missing_ok=True)
+
 def refine_tir_tsd(fa, genome: Path, candidates: list[Candidate], cfg: dict,
                    db: Path | None = None, threads: int = 1):
     if not cfg['tir_tsd']:
@@ -1872,58 +1933,68 @@ def refine_tir_tsd(fa, genome: Path, candidates: list[Candidate], cfg: dict,
     if shutil.which('blastn') is None:
         raise RuntimeError('blastn executable is required for TIR/TSD refinement')
     hits = 0
+    workers = min(max(1, int(threads)), len(candidates))
     with tempfile.TemporaryDirectory(prefix='DeepPLV_TIR_') as tmp:
-        fasta = Path(tmp) / 'region.fna'
-        tab = Path(tmp) / 'hits.tsv'
-        for cand in candidates:
-            left = max(1, cand.start - cfg['max_tir_flank'])
-            right = min(cand.contig_length, cand.end + cfg['max_tir_flank'])
-            seq = _fetch_seq(fa, genome, cand.contig, left, right)
-            with fasta.open('w', encoding='utf-8') as fh:
-                fh.write('>candidate\n')
-                for i in range(0, len(seq), 80):
-                    fh.write(seq[i:i + 80] + '\n')
-            run_blastn_self(fasta, tab)
-            pairs = parse_blastn_tabular(tab)
-            forbidden: set[tuple[int, int]] = set()
-            original = (cand.start, cand.end)
-            for _ in range(min(12, len(pairs))):
-                tir, tsd = select_tir_for_candidate(
-                    pairs, left, seq, cand, cfg, fa, genome, forbidden)
-                if tir is None:
-                    break
-                current_left = max(1, original[0] - cfg['orf_flank'])
-                current_right = min(cand.contig_length, original[1] + cfg['orf_flank'])
-                if tir.left_start < current_left or tir.right_end > current_right:
-                    if db is None:
-                        forbidden.add((tir.left_start, tir.right_end))
-                        continue
-                    cand.start, cand.end = tir.left_start, tir.right_end
-                    new_orfs = _annotate_tir_context(fa, genome, cand, db, threads, cfg)
-                    cand.start, cand.end = original
-                else:
-                    new_orfs = cand.context_orfs
-                crossing = any(tir_intersects_orf(tir, o) for o in new_orfs
-                               if _is_plv_hallmark(o))
-                crossing = crossing or any(
-                    _is_plv_hallmark(o) and
-                    o.start <= (cand.scan_end or cand.end) and
-                    o.end >= (cand.scan_start or cand.start) and
-                    not (tir.left_end < o.start and o.end < tir.right_start)
-                    for o in new_orfs)
-                if crossing:
-                    forbidden.add((tir.left_start, tir.right_end))
-                    continue
-                cand.context_orfs = new_orfs
-                cand.tir, cand.tsd = tir, tsd
-                cand.start, cand.end = tir.left_start, tir.right_end
-                _collect_full_interval_orfs(cand, new_orfs)
-                cand.gc = gc_of_seq(_fetch_seq(fa, genome, cand.contig, cand.start, cand.end))
-                hits += 1
-                break
-    LOG.info('TIR/TSD identification complete | evaluated=%d | TIR_supported=%d',
-             len(candidates), hits)
-
+        directory = Path(tmp)
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            batch_size = max(1, workers * 2)
+            for offset in range(0, len(candidates), batch_size):
+                batch = candidates[offset:offset + batch_size]
+                jobs = []
+                for j, cand in enumerate(batch, offset):
+                    cand.tir_hallmark_distance_rejected = 0
+                    left = max(1, cand.start - cfg['max_tir_flank'])
+                    right = min(cand.contig_length, cand.end + cfg['max_tir_flank'])
+                    sequence = _fetch_seq(fa, genome, cand.contig, left, right)
+                    jobs.append((j, sequence, left, cand.contig))
+                results = list(executor.map(lambda job: _blast_tir_region(job, directory), jobs))
+                for cand, (left, seq, pairs) in zip(batch, results):
+                    forbidden: set[tuple[int, int]] = set()
+                    evaluation_cache = {}
+                    original = (cand.start, cand.end)
+                    for _ in range(min(12, len(pairs))):
+                        tir, tsd = select_tir_for_candidate(
+                            pairs, left, seq, cand, cfg, fa, genome, forbidden,
+                            evaluation_cache=evaluation_cache)
+                        if tir is None:
+                            break
+                        current_left = max(1, original[0] - cfg['orf_flank'])
+                        current_right = min(cand.contig_length, original[1] + cfg['orf_flank'])
+                        if tir.left_start < current_left or tir.right_end > current_right:
+                            if db is None:
+                                forbidden.add((tir.left_start, tir.right_end))
+                                continue
+                            cand.start, cand.end = tir.left_start, tir.right_end
+                            try:
+                                new_orfs = _annotate_tir_context(fa, genome, cand, db, threads, cfg)
+                            finally:
+                                cand.start, cand.end = original
+                        else:
+                            new_orfs = cand.context_orfs
+                        crossing = any(tir_intersects_orf(tir, o) for o in new_orfs
+                                       if _is_plv_hallmark(o))
+                        crossing = crossing or any(
+                            _is_plv_hallmark(o) and
+                            o.start <= (cand.scan_end or cand.end) and
+                            o.end >= (cand.scan_start or cand.start) and
+                            not (tir.left_end < o.start and o.end < tir.right_start)
+                            for o in new_orfs)
+                        if crossing:
+                            forbidden.add((tir.left_start, tir.right_end))
+                            continue
+                        cand.context_orfs = new_orfs
+                        cand.tir, cand.tsd = tir, tsd
+                        cand.start, cand.end = tir.left_start, tir.right_end
+                        _collect_full_interval_orfs(cand, new_orfs)
+                        cand.gc = gc_of_seq(_fetch_seq(fa, genome, cand.contig, cand.start, cand.end))
+                        hits += 1
+                        break
+    distance_rejected = sum(c.tir_hallmark_distance_rejected for c in candidates)
+    unresolved_distance = sum(c.tir is None and c.tir_hallmark_distance_rejected > 0
+                              for c in candidates)
+    LOG.info('TIR/TSD identification complete | evaluated=%d | TIR_supported=%d | '
+             'hallmark_distance_rejected_pairs=%d | no_TIR_after_distance_filter=%d',
+             len(candidates), hits, distance_rejected, unresolved_distance)
 
 def validate_tir_gene_boundaries(candidates: list[Candidate]) -> None:
     for c in candidates:
@@ -1937,7 +2008,6 @@ def validate_tir_gene_boundaries(candidates: list[Candidate]) -> None:
                 f'{c.contig}:{conflict.start}-{conflict.end}; '
                 'the TIR boundary must be rejected before output')
 
-
 def remove_host_overlaps(candidates:list[Candidate],host:dict,max_bp:int):
     kept=[]; excluded=0
     for c in candidates:
@@ -1950,10 +2020,8 @@ def remove_host_overlaps(candidates:list[Candidate],host:dict,max_bp:int):
     LOG.info('Host-gene exclusion complete | retained=%d | excluded=%d',len(kept),excluded)
     return kept
 
-
 def _candidate_marker_coordinates(c: Candidate) -> set[tuple[str, int, int]]:
     return {(o.family, o.start, o.end) for o in c.orfs if _is_plv_hallmark(o)}
-
 
 def _same_element(a: Candidate, b: Candidate) -> bool:
     """Only collapse convincing duplicates, not nested or overlapping insertions."""
@@ -1965,10 +2033,8 @@ def _same_element(a: Candidate, b: Candidate) -> bool:
     reciprocal=intersection/max(a.length,b.length)
     if reciprocal>=0.90 and abs(a.start-b.start)<=1024 and abs(a.end-b.end)<=1024:
         return True
-    # Shared exact marker-ORF coordinates are a stronger duplicate signature.
     shared=_candidate_marker_coordinates(a)&_candidate_marker_coordinates(b)
     return bool(shared and intersection/min(a.length,b.length)>=0.95)
-
 
 def deduplicate_candidates(candidates: list[Candidate]):
     ordered = sorted(candidates, key=lambda c: (
@@ -1985,7 +2051,6 @@ def deduplicate_candidates(candidates: list[Candidate]):
     LOG.info('Duplicate resolution complete | input=%d | retained=%d | duplicates=%d',
              len(candidates), len(kept), removed)
     return kept
-
 
 def enforce_nonoverlap(candidates: list[Candidate]) -> list[Candidate]:
     """Retain highest-priority intervals without clipping; 1-based inclusive."""
@@ -2013,7 +2078,6 @@ def enforce_nonoverlap(candidates: list[Candidate]) -> list[Candidate]:
     LOG.info('Final non-overlap filtering complete | retained=%d | overlaps_removed=%d',
              len(kept), rejected)
     return kept
-
 
 def validate_retained_intervals(candidates: list[Candidate], host: dict | None = None) -> None:
     """Fail closed before output if any PLVs overlap each other or a host gene."""
@@ -2060,23 +2124,13 @@ def _collect_full_interval_orfs(c: Candidate, predicted_orfs: list[Orf]) -> None
     c.boundary_conflicts = sum(1 for o in predicted_orfs if _is_plv_hallmark(o)
         and o.start <= c.end and o.end >= c.start
         and (o.start < c.start or o.end > c.end))
-    c.crossing_orfs = sum(1 for o in predicted_orfs if
-        o.start <= c.end and o.end >= c.start
-        and (o.start < c.start or o.end > c.end))
     c.partial_hallmarks = sum(1 for o in c.orfs if _is_plv_hallmark(o) and o.partial)
     c.boundary_status = 'TIR' if c.tir is not None else 'Window'
 
 
 def annotate_candidates(fa, genome: Path, candidates: list[Candidate], db: Path,
                         threads: int, cfg: dict, host: dict | None = None):
-    """Predict ORFs in flanking context, classify HMMs, then reconcile boundaries.
-
-    HMM scanning happens *before* selecting the final non-TIR boundary. This
-    prevents a clipped initial scan interval from producing a truncated MCP
-    when a complete nearby ORF is available in the flanking genomic sequence.
-    No-TIR boundaries remain provisional; a complete ORF is not proof of a
-    complete viral insertion. TIR-defined coordinates are not extended.
-    """
+    """Predict ORFs, classify hallmark hits, and refine candidate boundaries."""
     if not candidates:
         LOG.info('Gene prediction and hallmark screening complete | regions=0 | orfs=0')
         return
@@ -2131,6 +2185,8 @@ def annotate_candidates(fa, genome: Path, candidates: list[Candidate], db: Path,
         if left < original[0] or right > original[1]:
             expanded += 1
         _collect_full_interval_orfs(c, per_candidate_orfs[i])
+        if c.boundary_unresolved and c.tir is None:
+            c.boundary_status = 'Unresolved'
         c.gc = gc_of_seq(_fetch_seq(fa, genome, c.contig, c.start, c.end).upper())
         conflicts += c.boundary_conflicts
         partial += c.partial_hallmarks
@@ -2147,13 +2203,14 @@ def annotate_pfam_main(candidates: list[Candidate], db: Path, threads: int, cfg:
     pfam = db / 'Pfam-A.hmm'
     pgap_dir = db / 'hmm_PGAP'
     pfam_active = pfam.is_file()
-    pgap_active = bool(cfg['pgap_enabled'] and pgap_dir.exists())
     if pfam.exists() and not pfam_active:
         raise ValueError(f'Pfam database is not a regular file: {pfam}')
-    if pgap_active:
-        _pgap_profile_paths(pgap_dir)
-        if not (db / 'hmm_PGAP.tsv').is_file():
-            raise FileNotFoundError(f"PGAP metadata is required: {db / 'hmm_PGAP.tsv'}")
+    if cfg['pgap_enabled'] and pgap_dir.exists() and not pgap_dir.is_dir():
+        raise NotADirectoryError(f'PGAP database path is not a directory: {pgap_dir}')
+    pgap_profiles = _pgap_profile_paths(pgap_dir) if cfg['pgap_enabled'] and pgap_dir.is_dir() else []
+    pgap_active = bool(pgap_profiles)
+    if pgap_active and not (db / 'hmm_PGAP.tsv').is_file():
+        raise FileNotFoundError(f"PGAP metadata is required: {db / 'hmm_PGAP.tsv'}")
     LOG.info('Functional annotation databases | Pfam=%s | PGAP=%s',
              'available' if pfam_active else 'unavailable',
              'available' if pgap_active else 'unavailable')
@@ -2188,18 +2245,13 @@ def _distinct_positive_windows(windows: list[tuple[int, int, float]],
 
 
 def _tir_only_credible(c: Candidate, cfg: dict) -> bool:
-    """Require independent sequence + structural support for hallmark-free calls.
-
-    A weak TIR alone is insufficient to report a hallmark-free PLV candidate;
-    degraded TIRs remain admissible when a recognized noncapsid hallmark exists.
-    """
+    """Assess model and TIR support for hallmark-free candidates."""
     return bool(c.tir is not None
                 and c.tir.tir_identity >= cfg['candidate_tir_only_min_id']
                 and c.tir.tir_length >= cfg['candidate_tir_only_min_len']
                 and c.tir_geometry >= cfg['candidate_tir_only_min_geometry']
                 and c.max_win_score >= cfg['candidate_tir_only_min_model']
                 and c.independent_support_windows >= cfg['candidate_tir_only_min_distinct_windows'])
-
 
 def classify_candidates(candidates: list[Candidate], cfg: Optional[dict] = None):
     cfg = cfg if cfg is not None else DEFAULTS
@@ -2209,10 +2261,10 @@ def classify_candidates(candidates: list[Candidate], cfg: Optional[dict] = None)
         has_capsid = bool(set(c.families) & CORE_CAPSID)
         if has_capsid:
             c.category='PLV'; main.append(c)
-        elif c.tir is None:
-            counts['no_capsid_no_tir'] += 1
         elif c.families:
             c.category='candPLV'; manual.append(c)
+        elif c.tir is None:
+            counts['no_capsid_no_tir_no_hallmark'] += 1
         elif _tir_only_credible(c, cfg):
             c.category='candPLV'; manual.append(c)
         else:
@@ -2221,15 +2273,8 @@ def classify_candidates(candidates: list[Candidate], cfg: Optional[dict] = None)
              len(main), len(manual), sum(counts.values()))
     return main, manual
 
-
 def calculate_plv_score(c: Candidate) -> int:
-    """Biological EVIDENCE score independent of model-window probability.
-
-    Primary rank order: both capsids + TIR > both capsids without TIR >
-    single capsid + TIR > single capsid without TIR. In each stratum,
-    accessory-family diversity and exact TSD quality break ties. The score
-    indicates evidence tier, NOT a calibrated probability or completeness.
-    """
+    """Calculate the biological evidence score."""
     families=set(c.families)
     capsid_count=len(families & CORE_CAPSID)
     n_accessory=len(families - CORE_CAPSID)
@@ -2250,11 +2295,12 @@ def calculate_plv_score(c: Candidate) -> int:
         score=69+min(4, n_accessory)+tsd_bonus
     elif c.tir is not None:
         score=40+tsd_bonus
+    elif n_accessory >= 1:
+        score=50+min(10, 3*(n_accessory-1))
     else:
         score=0
     c.biological_score=int(min(100,score))
     return c.biological_score
-
 
 def summarize_confidence(c: Candidate):
     """HIGH >=90; MEDIUM 80-89; LOW <=79."""
@@ -2270,7 +2316,6 @@ def to_plvs(candidates:list[Candidate]):
                 max((o.plv_mcp_bitscore for o in c.orfs),default=0.0),
                 c.gc,'TIR' if c.tir else 'Window',c.boundary_status,c.tir,c.tsd)
             for c in candidates]
-
 
 def write_summary(candidates:list[Candidate],path:Path):
     cols=['contig_id','plv_name','start','end','plv_length','gc','total_cds','n_hallmark',
@@ -2292,23 +2337,19 @@ def write_summary(candidates:list[Candidate],path:Path):
             row.update(tsd)
             writer.writerow(row)
 
-
 def write_outputs(main:list[Candidate],manual:list[Candidate],out:Path,prefix:str,genome:Path,fa, functional_annotation:bool=True):
-    # Summary includes both groups; main and manual are numbered independently.
     all_items=sorted(main+manual,key=lambda c:(-c.biological_score,
                    c.contig,c.start))
     write_summary(all_items,out/f'{prefix}.summary.tsv')
-    (out/'marker').mkdir(exist_ok=True)
-    records=to_plvs(main)
-    if functional_annotation:
-        write_func_tsv(records,out/f'{prefix}.func.tsv')
-    write_nucleotide_fasta(records,fa,genome,out/f'{prefix}.plv.fna')
-    write_protein_fasta(records,out/f'{prefix}.plv.pep')
-    write_cds_fasta(records,fa,genome,out/f'{prefix}.plv.cds')
-    write_gff3(records,out/f'{prefix}.plv.gff3')
-    write_marker_peps(records,out,prefix)
-    # Candidate PLVs retain functional annotation, but no marker directory.
-    # Do not create the directory if there are no candidate PLVs.
+    if main:
+        records = to_plvs(main)
+        if functional_annotation:
+            write_func_tsv(records, out/f'{prefix}.func.tsv')
+        write_nucleotide_fasta(records, fa, genome, out/f'{prefix}.plv.fna')
+        write_protein_fasta(records, out/f'{prefix}.plv.pep')
+        write_cds_fasta(records, fa, genome, out/f'{prefix}.plv.cds')
+        write_gff3(records, out/f'{prefix}.plv.gff3')
+        write_marker_peps(records, out, prefix)
     if manual:
         (out/'candidate').mkdir(exist_ok=True)
         cand_dir=out/'candidate';cprefix=f'{prefix}.candPLV'
@@ -2319,8 +2360,6 @@ def write_outputs(main:list[Candidate],manual:list[Candidate],out:Path,prefix:st
         write_protein_fasta(cand_records,cand_dir/f'{cprefix}.pep')
         write_cds_fasta(cand_records,fa,genome,cand_dir/f'{cprefix}.cds')
         write_gff3(cand_records,cand_dir/f'{cprefix}.gff3')
-        # Candidate GFF3's primary feature gets a distinct type/name while its
-        # CDS/TIR/TSD child features remain findPLV-compatible.
         gff=cand_dir/f'{cprefix}.gff3'
         content=gff.read_text()
         content=content.replace('\tPLV\t','\tcandPLV\t').replace('Name=PLV;','Name=candPLV;')
@@ -2328,31 +2367,39 @@ def write_outputs(main:list[Candidate],manual:list[Candidate],out:Path,prefix:st
     LOG.info('Outputs written | main=%d | candidates=%d | folder=%s',len(main),len(manual),out)
 
 
+def finish_no_plv(out: Path, genome: Path, started_at: float,
+                  reason: str) -> None:
+    LOG.info('No PLV or candidate PLV retained | genome=%s | reason=%s',
+             genome, reason)
+    LOG.info('DeepPLV completed with no PLV | elapsed=%.1f s | file=No_PLV.log',
+             time.monotonic() - started_at)
+    log_path = (out / 'run.log').resolve()
+    for handler in list(LOG.handlers):
+        handler.flush()
+        if isinstance(handler, logging.FileHandler) and Path(handler.baseFilename) == log_path:
+            LOG.removeHandler(handler)
+            handler.close()
+    (out / 'run.log').replace(out / 'No_PLV.log')
 
 def main(argv=None):
     start_time=time.monotonic()
     args=cli(argv)
+    args.genome=args.genome.expanduser()
+    args.db=args.db.expanduser()
+    args.gff=args.gff.expanduser() if args.gff is not None else None
+    args.outdir=args.outdir.expanduser() if args.outdir is not None else None
     validate_settings(DEFAULTS)
     if args.threads<1:
         raise ValueError('--threads must be positive')
-    plot_script = Path(__file__).resolve().with_name('DeepPLV_plot.py')
-    if not plot_script.is_file():
-        raise FileNotFoundError(f'Automatic ORF plotting requires {plot_script}')
     if not args.genome.is_file():raise FileNotFoundError(args.genome)
     if not args.db.is_dir():raise NotADirectoryError(args.db)
     if args.gff is not None and not args.gff.is_file():raise FileNotFoundError(args.gff)
     if args.gff and not str(args.gff).lower().endswith(('.gff','.gff3','.gtf','.gff.gz','.gff3.gz','.gtf.gz')):
         raise ValueError('-g accepts .gff, .gff3 or .gtf (optionally .gz)')
-    stem=args.genome.name
-    for suffix in ('.fasta.gz','.fna.gz','.fa.gz','.fasta','.fna','.fa'):
-        if stem.lower().endswith(suffix):
-            stem=stem[:-len(suffix)];break
-    prefix=args.prefix or stem
+    prefix=args.prefix or "DeepPLV"
     if not prefix or any(ch in prefix for ch in '/\\\t\n '):
         raise ValueError('Invalid --prefix; use a single identifier without whitespace or slashes')
     out=args.outdir or Path('DeepPLV_'+datetime.now().strftime('%Y%m%d'))
-    # A failed first run can leave only run.log. Permit resuming from that
-    # clean state; never overwrite completed result files or unknown contents.
     stale_log_only = False
     if out.exists():
         if not out.is_dir():
@@ -2369,9 +2416,10 @@ def main(argv=None):
     if stale_log_only:
         LOG.info('Previous incomplete run detected; restarting in %s', out)
     import pyfastx
-    LOG.info('DeepPLV v3.0 | genome=%s | database=%s | output=%s',args.genome,args.db,out)
-    LOG.info('Screening configuration | window=%d | stride=%d | fine_window=%d | fine_stride=%d | threshold=%.2f',
-             DEFAULTS['window'],DEFAULTS['stride'],DEFAULTS['refine_window'],DEFAULTS['refine_stride'],DEFAULTS['min_score'])
+    LOG.info('DeepPLV v%s | genome=%s | database=%s | output=%s', VERSION, args.genome,args.db,out)
+    LOG.info('Screening configuration | window=%d | step=%d | fine_window=%d | fine_step=%d | threshold=%.2f',
+             DEFAULTS['window'], DEFAULTS['step'], DEFAULTS['refine_window'],
+             DEFAULTS['refine_step'], DEFAULTS['min_score'])
     if args.gff is None:
         LOG.info('Host-gene exclusion skipped | no GFF/GTF annotation supplied')
     if not DEFAULTS['tir_tsd']:
@@ -2388,7 +2436,7 @@ def main(argv=None):
     if device.type == 'cpu':
         torch.set_num_threads(max(1,args.threads))
         LOG.info('CPU inference selected | torch_threads=%d | batch_size=%d',args.threads,DEFAULTS['batch_size'])
-    model,plv_index,max_window=load_model(weights,device)
+    model,plv_index=load_model(weights,device)
     fa=pyfastx.Fasta(str(args.genome),build_index=True,uppercase=True)
     host={}
     if args.gff is not None:
@@ -2401,6 +2449,10 @@ def main(argv=None):
     identification_start=time.monotonic()
     LOG.info('PLV identification started')
     predicted=scan_candidates(fa,scorer,DEFAULTS)
+    if not predicted:
+        finish_no_plv(out, args.genome, start_time,
+                      'no candidate regions discovered')
+        return 0
     adaptive_refine_candidates(fa,scorer,predicted,DEFAULTS)
     LOG.info('Gene prediction and hallmark identification started')
     annotate_candidates(fa,args.genome,predicted,args.db,args.threads,DEFAULTS,host)
@@ -2408,6 +2460,12 @@ def main(argv=None):
         LOG.info('TIR/TSD identification started')
     refine_tir_tsd(fa,args.genome,predicted,DEFAULTS,args.db,args.threads)
     validate_tir_gene_boundaries(predicted)
+    for candidate in predicted:
+        if candidate.tir is not None:
+            candidate.boundary_status = 'TIR'
+        elif candidate.boundary_unresolved:
+            candidate.boundary_status = 'Unresolved'
+
     if args.gff is not None:
         predicted=remove_host_overlaps(predicted,host,DEFAULTS['host_gene_max_overlap_bp'])
     predicted=deduplicate_candidates(predicted)
@@ -2420,12 +2478,16 @@ def main(argv=None):
     validate_retained_intervals(nonoverlap, host if args.gff is not None else None)
     main=[c for c in nonoverlap if c.category=='PLV']
     manual=[c for c in nonoverlap if c.category!='PLV']
+    if not main and not manual:
+        finish_no_plv(out, args.genome, start_time,
+                      'no candidate regions passed evidence filtering')
+        return 0
     main.sort(key=lambda c:(-c.biological_score,c.contig,c.start))
     manual.sort(key=lambda c:(-c.biological_score,c.contig,c.start))
     for i,c in enumerate(main,1):
-        c.plv_id=f'{prefix}_PLV_{i:03d}'
+        c.plv_id=format_plv_id(prefix, i)
     for i,c in enumerate(manual,1):
-        c.plv_id=f'{prefix}_candPLV_{i:03d}'
+        c.plv_id=format_plv_id(prefix, i, candidate=True)
     LOG.info('PLV identification complete | PLV=%d | candidate PLV=%d | elapsed=%.1f s',
              len(main),len(manual),time.monotonic()-identification_start)
     annotation_start=time.monotonic()
@@ -2433,12 +2495,6 @@ def main(argv=None):
     functional_annotation=annotate_pfam_main(main+manual,args.db,args.threads,DEFAULTS)
     LOG.info('Functional annotation complete | elapsed=%.1f s',time.monotonic()-annotation_start)
     write_outputs(main,manual,out,prefix,args.genome,fa,functional_annotation)
-    plot_start = time.monotonic()
-    LOG.info('ORF architecture visualization started')
-    subprocess.run([sys.executable, str(plot_script), '-i', str(out.resolve()),
-                    '--prefix', prefix], check=True)
-    LOG.info('ORF architecture visualization complete | file=%s.orf.pdf | elapsed=%.1f s',
-             prefix, time.monotonic()-plot_start)
     LOG.info('DeepPLV completed successfully | total=%.1f s',time.monotonic()-start_time)
     return 0
 
