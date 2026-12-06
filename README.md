@@ -19,6 +19,7 @@ DeepPLV end-to-end genome.fa.gz -db database
 ## Installation
 DeepPLV has been tested and works well on Linux (Ubuntu and CentOS) and macOS (Apple Silicon).
 
+### 1. Manual Installation
 To install DeepPLV, clone this repository or download a specific released package.
 ```
 git clone https://github.com/dedee95/DeepPLV.git
