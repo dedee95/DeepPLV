@@ -9,8 +9,9 @@
 DeepPLV is a tool to identify Polinton-like virus (PLV) insertion in eukaryotic genome assemblies. DeepPLV integrates Deep Neural Networks and hallmark profile hidden Markov model (HMM) search for robust PLV identification.
 
 **Getting started with DeepPLV**
-```
-DeepPLV end-to-end genome.fa.gz -db database
+
+```bash
+DeepPLV end-to-end <genome.fa.gz> -db <database>
 ```
 
 ## Table of Contents
