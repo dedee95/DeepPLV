@@ -1507,7 +1507,7 @@ def aggregate_window_evidence(windows: list[tuple[int,int,float]],
     """Aggregate overlapping window scores into regional evidence."""
     size=end0-start0
     if size <= 0:
-        return None, 0.0, None
+        return None, None
     ds=np.zeros(size+1,dtype=np.float64)
     dw=np.zeros(size+1,dtype=np.float64)
     for start,end,prob in windows:
@@ -1524,7 +1524,7 @@ def aggregate_window_evidence(windows: list[tuple[int,int,float]],
     scores=np.cumsum(ds[:-1]); weights=np.cumsum(dw[:-1])
     covered=weights>1e-8
     if not np.any(covered):
-        return None, 0.0, None
+        return None, None
     local=np.zeros(size,dtype=np.float64)
     local[covered]=np.clip(scores[covered]/weights[covered],0,1)
     confidence=float(np.mean(local[covered]))
