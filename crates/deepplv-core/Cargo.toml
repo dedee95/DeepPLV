@@ -1,0 +1,18 @@
+[package]
+name = "deepplv-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core biological algorithms, scanning, annotation, TIR/TSD refinement, and lineage classification for DeepPLV"
+
+[dependencies]
+blastn-fast = { path = "../vendor/blastn-fast" }
+blastp-fast = { path = "../vendor/blastp-fast" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+deepplv-nn = { path = "../deepplv-nn" }
+deepplv-svm = { path = "../deepplv-svm" }
+flate2 = { version = "1.0", default-features = false, features = ["rust_backend"] }
+hmmer-fast = { path = "../vendor/hmmer-fast" }
+prodigal-fast = { path = "../vendor/prodigal-fast" }
+rayon = "1.10"
+sha1 = "0.10"

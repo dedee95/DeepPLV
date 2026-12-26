@@ -6,3 +6,4 @@ __pycache__/
 *.tmp
 DeepPLV_20*/
 eukaryotic/
+.deepplv_download.*/

@@ -1,0 +1,11 @@
+[package]
+name = "deepplv-plot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-Rust publication-ready ORF architecture and macro-synteny PDF renderer for DeepPLV"
+
+[dependencies]
+deepplv-core = { path = "../deepplv-core" }
+flate2 = { version = "1.0", default-features = false, features = ["rust_backend"] }
+pdf-writer = "0.12"

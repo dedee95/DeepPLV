@@ -1,0 +1,20 @@
+[package]
+name = "prodigal-fast"
+version = "0.3.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Bit-exact, multithreaded Rust + C SIMD + CUDA reimplementation of Prodigal v2.6.3"
+build = "build.rs"
+
+[lib]
+name = "prodigal_fast"
+path = "src/lib.rs"
+crate-type = ["rlib"]
+doctest = false
+
+[dependencies]
+libc = "0.2"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+[build-dependencies]
+cc = "1"

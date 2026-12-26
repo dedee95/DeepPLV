@@ -2,16 +2,12 @@
 set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd -P)"
-PYTHON_BIN="${PYTHON:-python3}"
-CLI_SCRIPT="${SCRIPT_DIR}/src/DeepPLV_cli.py"
+BIN="${SCRIPT_DIR}/target/release/DeepPLV"
 
-if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
-    printf '[ERROR] Python executable not found: %s\n' "$PYTHON_BIN" >&2
-    exit 1
-fi
-if [[ ! -f "$CLI_SCRIPT" ]]; then
-    printf '[ERROR] DeepPLV CLI script not found: %s\n' "$CLI_SCRIPT" >&2
+if [[ ! -x "$BIN" ]]; then
+    printf '[ERROR] Native DeepPLV binary not found at %s\n' "$BIN" >&2
+    printf 'Build it first with: cargo build --release --bin DeepPLV\n' >&2
     exit 1
 fi
 
-exec "$PYTHON_BIN" "$CLI_SCRIPT" "$@"
+exec "$BIN" "$@"

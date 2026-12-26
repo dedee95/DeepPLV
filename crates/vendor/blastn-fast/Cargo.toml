@@ -1,0 +1,12 @@
+[package]
+name = "blastn-fast"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+description = "Clean-room pure-Rust + C11 SIMD + dual CUDA 13/12 accelerated drop-in for NCBI BLAST+ blastn and megablast"
+
+[lib]
+name = "blastn_fast"
+crate-type = ["rlib"]
+
+[dependencies]

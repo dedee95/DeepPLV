@@ -1,0 +1,35 @@
+blastp-fast
+===========
+
+blastp-fast is a port of the NCBI BLAST+ 2.9.0 blastp algorithms (algo/blast/core and
+algo/blast/composition_adjustment) to Rust and CUDA. The upstream code is a United States
+Government Work in the public domain; this derived work is likewise dedicated to the public
+domain under CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/).
+
+Please cite the original BLAST papers in any work that uses this software:
+  Altschul SF, Gish W, Miller W, Myers EW, Lipman DJ (1990) J Mol Biol 215:403-410.
+  Altschul SF, Madden TL, Schaffer AA, et al. (1997) Nucleic Acids Res 25:3389-3402.
+  Camacho C, Coulouris G, Avagyan V, et al. (2009) BMC Bioinformatics 10:421.
+
+Upstream notice (NCBI BLAST+):
+
+                            PUBLIC DOMAIN NOTICE
+               National Center for Biotechnology Information
+
+  This software/database is a "United States Government Work" under the
+  terms of the United States Copyright Act.  It was written as part of
+  the author's official duties as a United States Government employee and
+  thus cannot be copyrighted.  This software/database is freely available
+  to the public for use. The National Library of Medicine and the U.S.
+  Government have not placed any restriction on its use or reproduction.
+
+  Although all reasonable efforts have been taken to ensure the accuracy
+  and reliability of the software and data, the NLM and the U.S.
+  Government do not and cannot warrant the performance or results that
+  may be obtained by using this software or data. The NLM and the U.S.
+  Government disclaim all warranties, express or implied, including
+  warranties of performance, merchantability or fitness for any particular
+  purpose.
+
+  Please cite the author in any work or product based on this material.
+

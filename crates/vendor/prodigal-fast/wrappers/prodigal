@@ -1,0 +1,30 @@
+#!/bin/sh
+# Drop-in `prodigal` (v2.6.3 command line) backed by prodigal-fast.
+# Install next to the binary (bin/prodigal + bin/prodigal-fast), or anywhere
+# with prodigal-fast in ../bin, ../libexec or on PATH. PRODIGAL_FAST_BIN
+# overrides the lookup. All arguments are passed through unchanged; the
+# extra options --threads N and --device auto|cuda|cpu are also accepted.
+self=$0
+case $self in
+  */*) ;;
+  *) if [ -f "$self" ]; then self=./$self; else self=$(command -v -- "$self"); fi ;;
+esac
+# resolve symlinks so a linked wrapper still finds its own install
+while [ -L "$self" ]; do
+  link=$(readlink -- "$self")
+  case $link in /*) self=$link ;; *) self=$(dirname -- "$self")/$link ;; esac
+done
+here=$(cd -- "$(dirname -- "$self")" && pwd)
+if [ -n "${PRODIGAL_FAST_BIN:-}" ]; then
+  exe=$PRODIGAL_FAST_BIN
+else
+  exe=
+  for c in "$here/prodigal-fast" "$here/../bin/prodigal-fast" "$here/../libexec/prodigal-fast"; do
+    if [ -x "$c" ]; then exe=$c; break; fi
+  done
+  [ -n "$exe" ] || exe=$(command -v prodigal-fast) || {
+    echo "prodigal wrapper: prodigal-fast not found (set PRODIGAL_FAST_BIN)" >&2
+    exit 127
+  }
+fi
+exec "$exe" "$@"

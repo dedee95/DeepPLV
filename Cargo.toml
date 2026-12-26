@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/deepplv-nn",
+    "crates/deepplv-svm",
+    "crates/deepplv-core",
+    "crates/deepplv-plot",
+    "crates/deepplv-cli",
+    "crates/vendor/prodigal-fast",
+    "crates/vendor/hmmer-fast",
+    "crates/vendor/blastn-fast",
+    "crates/vendor/blastp-fast",
+]
+
+[workspace.package]
+version = "1.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[profile.test]
+opt-level = 2

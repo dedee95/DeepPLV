@@ -1,0 +1,46 @@
+{% set name = "deepplv" %}
+{% set version = "1.1.0" %}
+
+package:
+  name: {{ name|lower }}
+  version: {{ version }}
+
+source:
+  url: https://github.com/dedee95/DeepPLV/archive/refs/tags/v{{ version }}.tar.gz
+  sha256: REPLACE_WITH_RELEASE_TARBALL_SHA256
+
+build:
+  number: 0
+  run_exports:
+    - {{ pin_subpackage('deepplv', max_pin="x") }}
+
+requirements:
+  build:
+    - {{ compiler('rust') }}
+    - {{ compiler('c') }}
+    - cargo-bundle-licenses
+  host: []
+  run: []
+
+test:
+  commands:
+    - DeepPLV -v
+    - DeepPLV -h
+    - DeepPLV scan -h
+    - DeepPLV classify -h
+    - DeepPLV plot -h
+    - DeepPLV download -h
+
+about:
+  home: https://github.com/dedee95/DeepPLV
+  license: GPL-3.0-or-later
+  license_family: GPL3
+  license_file:
+    - LICENSE
+    - THIRD_PARTY_NOTICES.md
+  summary: "A hybrid deep learning and hallmark-guided PLV identification tool for eukaryotic genomes"
+  dev_url: https://github.com/dedee95/DeepPLV
+
+extra:
+  recipe-maintainers:
+    - dedee95

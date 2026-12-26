@@ -1,0 +1,7 @@
+#!/bin/sh
+# Drop-in wrapper for NCBI BLAST+ 2.9.0 blastn (blastn-fast)
+self=$(readlink -f "$0" 2>/dev/null || printf '%s\n' "$0")
+d=$(dirname "$self")
+if [ -x "$d/../bin/blastn-fast" ]; then exec "$d/../bin/blastn-fast" "$@"; fi
+if [ -x "$d/blastn-fast" ]; then exec "$d/blastn-fast" "$@"; fi
+exec blastn-fast "$@"

@@ -1,0 +1,24 @@
+[package]
+name = "deepplv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A hybrid deep learning and hallmark-guided PLV identification tool for eukaryotic genomes"
+
+[[bin]]
+name = "DeepPLV"
+path = "src/main.rs"
+
+[features]
+default = []
+metal = ["deepplv-nn/metal"]
+cuda = ["deepplv-nn/cuda"]
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+deepplv-core = { path = "../deepplv-core" }
+deepplv-nn = { path = "../deepplv-nn" }
+deepplv-plot = { path = "../deepplv-plot" }
+flate2 = { version = "1.0", default-features = false, features = ["rust_backend"] }
+tar = "0.4"
+ureq = { version = "2.12", default-features = false, features = ["tls", "native-certs", "proxy-from-env", "socks-proxy"] }

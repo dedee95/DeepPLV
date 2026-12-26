@@ -1,0 +1,9 @@
+#!/bin/sh
+# Drop-in `blastp` (NCBI BLAST+ 2.9.0 command line) backed by blastp-fast.
+# Uses the GPU when one is visible, otherwise the multi-threaded CPU engine.
+here="$(dirname "$(readlink -f "$0")")"
+for bin in "$here/../bin/blastp-fast" "$here/blastp-fast"; do
+  [ -x "$bin" ] && exec "$bin" "$@"
+done
+echo "blastp: blastp-fast executable not found next to $0" >&2
+exit 127

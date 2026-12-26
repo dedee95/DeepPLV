@@ -1,0 +1,12 @@
+[package]
+name = "hmmer-fast"
+version = "0.3.0"
+edition = "2021"
+license = "BSD-3-Clause"
+description = "Clean-room lane-batched AVX-512/AVX2 + CUDA reimplementation of HMMER 3.4 hmmsearch/hmmscan"
+
+[lib]
+name = "hmmer_fast"
+crate-type = ["rlib"]
+
+[dependencies]

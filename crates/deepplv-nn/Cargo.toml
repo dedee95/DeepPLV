@@ -1,0 +1,22 @@
+[package]
+name = "deepplv-nn"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Fast, dependency-light CNN-BiLSTM inference engine for DeepPLV"
+
+[features]
+default = []
+# Optional GPU acceleration via Candle (auto-detected at runtime with CPU fallback)
+metal = ["dep:candle-core", "dep:candle-nn", "candle-core/metal"]
+cuda = ["dep:candle-core", "dep:candle-nn", "candle-core/cuda"]
+
+[dependencies]
+rayon = "1.10"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+candle-core = { version = "0.9", optional = true }
+candle-nn = { version = "0.9", optional = true }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+gemm = "0.18"
