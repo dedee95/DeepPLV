@@ -25,6 +25,8 @@ DeepPLV end-to-end <genome.fa.gz>
 6. [PLV Hallmark Genes List](#plv-hallmark-genes-list)
 7. [Citing DeepPLV](#citing-deepplv)
 
+---
+
 > ### Migration Notes!
 > *DeepPLV was initially written in Python and relied on several external dependencies, including torch, NumPy, pyfastx, pyrodigal, pyhmmer, matplotlib, scikit-learn, joblib, and BLAST+. Those dependencies consume a substantial amount of memory and take substantial time during installation, especially PyTorch. Therefore, we rewrote all DeepPLV functionality in native Rust for runtime speed and memory efficient. We thank [fastbio](https://github.com/jsaldk/fastbio) for rewriting several bioinformatics tools in Rust, including Prodigal v2.6.3, HMMER 3.4, NCBI BLAST+, etc. However, all credit for those incredible tools still belongs to the original [authors](THIRD_PARTY_NOTICES.md).* 
 
