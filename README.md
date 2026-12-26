@@ -1,6 +1,6 @@
 # Robust Polinton-like Virus (PLV) Identification with DeepPLV
-![DeepPLV version](https://img.shields.io/badge/Version-1.0.0-0a7f5a?style=flat-square)
-![Python Version](https://img.shields.io/badge/Python-3.10-3776AB?style=flat-square&logo=python&logoColor=white)
+![DeepPLV version](https://img.shields.io/badge/Version-1.1.0-0a7f5a)
+![Rust Version](https://img.shields.io/badge/Rust-%3E%3D1.88-327ec2?logo=rust&logoColor=white)
 ![GPL v3 license](https://img.shields.io/badge/License-GPLv3-yellow.svg)
 ![Platform](https://img.shields.io/badge/platform-linux%20%7C%20macOS-orange.svg)
 
@@ -11,13 +11,13 @@ DeepPLV is a tool to identify Polinton-like virus (PLV) insertion in eukaryotic 
 **Getting started with DeepPLV**
 
 ```bash
-DeepPLV end-to-end <genome.fa.gz> -db <database>
+DeepPLV end-to-end <genome.fa.gz>
 ```
 
 ## Table of Contents
 1. [Installation](#installation)
    - [Manual Installation](#1manual-installation)
-   - [PyPi Installation](#2pypi-installation)
+   - [Conda Installation](#2conda-installation)
 2. [Quick Usage Guide](#quick-usage-guide)
 3. [Downloading Additional Database](#downloading-additional-database)
 4. [DeepPLV end-to-end](#deepplv-end-to-end)
@@ -25,42 +25,39 @@ DeepPLV end-to-end <genome.fa.gz> -db <database>
 6. [PLV Hallmark Genes List](#plv-hallmark-genes-list)
 7. [Citing DeepPLV](#citing-deepplv)
 
+> ### Migration Notes!
+> *DeepPLV was initially written in Python and relied on several external dependencies, including torch, NumPy, pyfastx, pyrodigal, pyhmmer, matplotlib, scikit-learn, joblib, and BLAST+. Those dependencies consume a substantial amount of memory and take substantial time during installation, especially PyTorch. Therefore, we rewrote all DeepPLV functionality in native Rust for runtime speed and memory efficient. We thank [fastbio](https://github.com/jsaldk/fastbio) for rewriting several bioinformatics tools in Rust, including Prodigal v2.6.3, HMMER 3.4, NCBI BLAST+, etc. However, all credit for those incredible tools still belongs to the original [authors](THIRD_PARTY_NOTICES.md).* 
+
+
 ## Installation
-DeepPLV has been tested and works well on Linux (Ubuntu and CentOS) and macOS (Apple Silicon).
+DeepPLV has been tested and works well on Linux (Ubuntu and CentOS) and macOS (Apple Silicon). 
 
 ### 1.Manual Installation
-To install DeepPLV, clone this repository or download a specific released package.
-```
+To install DeepPLV, clone this repository, then run the installer script.
+```bash
 git clone https://github.com/dedee95/DeepPLV.git
 cd DeepPLV
-export PATH="$PWD:$PATH"
-```
-Then, create a virtual environment using conda and install all dependencies.
-
-```
-# create and activate virtual environment
-conda create -n DeepPLV python=3.10
-conda activate DeepPLV
-
-# install all dependencies
-conda install -c bioconda blast
-python -m pip install torch numpy pyfastx pyrodigal pyhmmer matplotlib scikit-learn joblib platformdirs
+./install.sh
 ```
 
-### 2.PyPi Installation
-PyPI installation is simpler than manual installation. Users just need to create a virtual environment, install BLAST, and install DeepPLV via PyPI.
+User can also enable GPU acceleration in Apple Metal or NVIDIA (Optional):
+```bash
+./install.sh --gpu
 ```
-# create and activate virtual environment
-conda create -n DeepPLV python=3.10
-conda activate DeepPLV
 
-# install dependencies and DeepPLV
-conda install -c bioconda blast
-python -m pip install deepplv
+Additional optional installer flags:
+- `--cn`: Use mainland China mirrors (`rsproxy.cn`) for `rustup` and `crates.io` during manual installation (`./install.sh --cn`).
+- `--portable`: Skip host-specific CPU optimizations (`-C target-cpu=native`) on heterogeneous HPC clusters where login and compute node CPUs differ.
+- `--clean`: Remove Cargo's `target/` build cache after installation to save disk space.
+
+### 2.Conda Installation
+Currently we're register DeepPLV to Bioconda repository. In the future, eepPLV can be installed directly via Conda:
+```
+conda install -c bioconda deepplv
 ```
 
 ## Quick Usage Guide
-Currently, DeepPLV contains 5 independent modules. To check whether all dependencies are successfully installed, the user can type `DeepPLV -h`. If it shows the help message, all dependencies were successfully installed, and DeepPLV is ready to use.
+Currently, DeepPLV contains 5 independent modules. To check whether DeepPLV is successfully installed, the user can type `DeepPLV -h`. If it shows the help message, DeepPLV is ready to use.
 
 ```
 DeepPLV: A hybrid deep learning and hallmark guided PLV identification in eukaryotic genomes
@@ -76,21 +73,16 @@ download     Download and extract additional database.
 
 Use DeepPLV <module> -h for detailed help message of each module.
 ```
-If some dependencies are still missing, the user may see this message instead:
-
-```
-[Error] Missing dependencies: Python packages: Python >=3.10, torch, pyfastx, pyrodigal, pyhmmer, joblib, sklearn; executables: blastn
-```
 
 ### Downloading Additional Database
-The primary database for DeepPLV includes the hallmark HMM profile and DeepPLV model weights. Once this database is available in the same directory, you are ready. Other databases are optional.
+The primary database for DeepPLV includes the hallmark HMM profiles and DeepPLV Safetensors model weights. Once this database is available in the same directory, you are ready. Other databases are optional. However, DeepPLV will automatically recognize this database directory when the installation is successful.
 
 ```
 database/
  ├── PLV_hallmarks.hmm
  ├── MCP_nonPLV.hmm
- ├── deepplv.pt
- └── svm_embedding_mean_max.joblib
+ ├── deepplv.safetensors
+ └── svm_embedding_mean_max.safetensors
 ```
 
 Additional databases (Pfam and NCBI PGAP) should be downloaded for PLV’s ORF annotation. This step is optional; the user can skip it if there is not enough space available. To download the database, the user can type:
@@ -109,17 +101,18 @@ wget https://ftp.ncbi.nlm.nih.gov/hmm/20.0/hmm_PGAP.tsv
 ### DeepPLV end-to-end 
 Inspired by [geNomad](https://github.com/apcamargo/genomad/), this module performs end-to-end PLV identification in eukaryotic genome assembly. To see all parameters in this module, the user can type `DeepPLV end-to-end -h`.
 ```
-Usage: DeepPLV end-to-end <genome.fa> -db <database> [OPTIONS]
+Usage: DeepPLV end-to-end <genome.fa> [OPTIONS]
 
 Mandatory:
-  -db, --db           Database directory containing the PLV HMM profiles and model checkpoint
-  genome              Specify eukaryotic genome in FASTA file (.gz is accepted)
+  genome                   Specify eukaryotic genome in FASTA file (.gz is accepted)
 
 Optionals:
-  -p, --prefix PREFIX      Output and PLV identifier prefix  [default: DeepPLV]
-  -o, --outdir DIR         Result directory                  [default: ./DeepPLV_YYYYMMDD]
-  -g, --gff FILE           Host GFF/GFF3/GTF annotation
-  -t, --threads INT        Identification CPU/HMMER threads  [default: 4]
+  -db, --db DIR            Database directory containing HMM profiles and weights  [default: auto-detect]
+  -p, --prefix PREFIX      Output and PLV identifier prefix                        [default: DeepPLV]
+  -o, --outdir DIR         Result directory                                        [default: ./DeepPLV_YYYYMMDD]
+  -g, --gff FILE           Host GFF/GFF3/GTF annotation                            [default: none]
+  -t, --threads INT        Identification CPU/HMMER threads                        [default: 4]
+  --device MODE            Inference device: auto, cpu, cuda:N, metal:N            [default: auto]
   -h, --help               Show this help message and exit
 ```
 
@@ -236,7 +229,6 @@ DeepPLV uses 15 common hallmark genes found in PLV but not specific to PLV. Amon
 | `Peptidase_S74` | Peptidase family S74 protein |
 | `SF3_Helicase` | Superfamily 3 helicase |
 | `VLTF3` | Viral late transcription factor 3 |
-
 
 ## Citing DeepPLV
 DeepPLV manuscripts are currently in preparation. If you use this software in your publication, please cite using the following style.
