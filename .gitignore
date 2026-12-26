@@ -5,3 +5,4 @@ __pycache__/
 *.fxi
 *.tmp
 DeepPLV_20*/
+eukaryotic/
