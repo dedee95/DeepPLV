@@ -53,7 +53,7 @@ Additional optional installer flags:
 - `--clean`: Remove Cargo's `target/` build cache after installation to save disk space.
 
 ### 2.Conda Installation
-Currently we're register DeepPLV to Bioconda repository. In the future, eepPLV can be installed directly via Conda:
+Currently we're register DeepPLV to Bioconda repository. In the future, DeepPLV can be installed directly via Conda:
 ```
 conda install -c bioconda deepplv
 ```
